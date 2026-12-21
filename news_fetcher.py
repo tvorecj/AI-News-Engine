@@ -14,7 +14,8 @@ def fetch_news():
     url = sources["Microsoft"]
 
     try:
-        with urllib.request.urlopen(url, timeout=30) as response:
+        request = urllib.request.Request(url, headers={"User-Agent": "AI-News-Engine/1.0"})
+        with urllib.request.urlopen(request, timeout=30) as response:
             xml_data = response.read()
 
     except urllib.error.URLError as error:
