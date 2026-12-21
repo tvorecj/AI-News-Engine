@@ -1,0 +1,22 @@
+{
+  "project_name": "AI News Engine",
+  "language": "uk",
+  "country": "Ukraine",
+  "topics": [
+    "Artificial Intelligence",
+    "Microsoft Copilot",
+    "Windows",
+    "Technology Innovations",
+    "Robotics"
+  ],
+  "news_per_day": 3,
+  "video_enabled": true,
+  "auto_publish": false,
+  "social_platforms": [
+    "YouTube",
+    "TikTok",
+    "Instagram",
+    "Facebook"
+  ],
+  "budget": 0
+}
