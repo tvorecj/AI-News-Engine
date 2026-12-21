@@ -20,6 +20,7 @@ jobs:
         run: python news_fetcher.py
       - name: Save news JSON
         uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: technology-news
           path: news.json
