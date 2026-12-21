@@ -7,7 +7,7 @@ def fetch_news():
 
     url = "https://hnrss.org/frontpage"
 
-    with urllib.request.urlopen(url, timeout=15) as response:
+   with urllib.request.urlopen(url, timeout=30) as response:
         xml_data = response.read()
 
     root = ET.fromstring(xml_data)
