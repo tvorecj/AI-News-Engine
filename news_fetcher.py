@@ -34,11 +34,13 @@ def fetch_news():
             for item in items:
                 title = item.findtext("title")
                 link = item.findtext("link")
+                published = item.findtext("pubDate")
 
                 news_item = {
                     "source": source_name,
                     "title": title,
-                    "link": link
+                    "link": link,
+                    "published": published
                 }
 
                 all_news.append(news_item)
