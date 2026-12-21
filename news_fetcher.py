@@ -6,7 +6,7 @@ import xml.etree.ElementTree as ET
 def fetch_news():
     print("🔎 Шукаємо технологічні новини...")
 
-        sources = {
+    sources = {
         "Microsoft": "https://blogs.microsoft.com/feed/",
         "OpenAI": "https://openai.com/news/rss.xml",
     }
