@@ -11,7 +11,7 @@ def fetch_news():
         "OpenAI": "https://openai.com/news/rss.xml",
     }
 
-    url = sources["Microsoft"]
+    url = sources["OpenAI"]
 
     try:
         request = urllib.request.Request(url, headers={"User-Agent": "AI-News-Engine/1.0"})
