@@ -8,9 +8,10 @@ def fetch_news():
 
     url = "https://hnrss.org/frontpage"
 
-       try:
+    try:
         with urllib.request.urlopen(url, timeout=30) as response:
             xml_data = response.read()
+
     except urllib.error.URLError as error:
         print("❌ Не вдалося отримати новини:", error)
         return
