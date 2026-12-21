@@ -3,33 +3,43 @@ import urllib.error
 import xml.etree.ElementTree as ET
 
 
+SOURCES = {
+    "Microsoft": "https://blogs.microsoft.com/feed/",
+    "OpenAI": "https://openai.com/news/rss.xml",
+}
+
+
 def fetch_news():
-    print("🔎 Шукаємо технологічні новини...")
+    print("🔎 Починаємо збір технологічних новин...")
 
-    sources = {
-        "Microsoft": "https://blogs.microsoft.com/feed/",
-        "OpenAI": "https://openai.com/news/rss.xml",
-    }
+    for source_name, url in SOURCES.items():
+        print(f"\n📡 Джерело: {source_name}")
 
-    url = sources["OpenAI"]
+        try:
+            request = urllib.request.Request(
+                url,
+                headers={"User-Agent": "AI-News-Engine/1.0"}
+            )
 
-    try:
-        request = urllib.request.Request(url, headers={"User-Agent": "AI-News-Engine/1.0"})
-        with urllib.request.urlopen(request, timeout=30) as response:
-            xml_data = response.read()
+            with urllib.request.urlopen(request, timeout=30) as response:
+                xml_data = response.read()
 
-    except urllib.error.URLError as error:
-        print("❌ Не вдалося отримати новини:", error)
-        return
+            root = ET.fromstring(xml_data)
 
-    root = ET.fromstring(xml_data)
+            items = root.findall("./channel/item")[:5]
 
-    for item in root.findall("./channel/item")[:5]:
-        title = item.findtext("title")
-        link = item.findtext("link")
+            for item in items:
+                title = item.findtext("title")
+                link = item.findtext("link")
 
-        print("\n📰", title)
-        print("🔗", link)
+                print("\n📰", title)
+                print("🔗", link)
+
+        except (urllib.error.URLError, ET.ParseError) as error:
+            print(f"❌ Помилка джерела {source_name}: {error}")
+            continue
+
+    print("\n✅ Збір новин завершено!")
 
 
 fetch_news()
