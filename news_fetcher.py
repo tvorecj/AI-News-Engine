@@ -6,7 +6,12 @@ import xml.etree.ElementTree as ET
 def fetch_news():
     print("🔎 Шукаємо технологічні новини...")
 
-    url = "https://hnrss.org/frontpage"
+        sources = {
+        "Microsoft": "https://blogs.microsoft.com/feed/",
+        "OpenAI": "https://openai.com/news/rss.xml",
+    }
+
+    url = sources["Microsoft"]
 
     try:
         with urllib.request.urlopen(url, timeout=30) as response:
