@@ -1,4 +1,6 @@
 import json
+import os
+import socket
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,6 +13,9 @@ ARTICLE = (
     "Researchers announced a new AI model on Tuesday. "
     "The article says it is available to developers."
 )
+PUBLIC_DNS_RESULT = [
+    (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))
+]
 
 
 def valid_model_script():
@@ -55,6 +60,113 @@ class ArticleTextTests(unittest.TestCase):
     def test_rejects_pages_without_article_paragraphs(self):
         with self.assertRaisesRegex(ValueError, "readable article paragraphs"):
             generator.extract_article_text("<html><div>Only a headline</div></html>")
+
+    def test_rejects_private_dns_answers_before_connecting(self):
+        private_dns_result = [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.168.1.10", 443))
+        ]
+        with (
+            patch.object(generator.socket, "getaddrinfo", return_value=private_dns_result),
+            patch.object(generator, "_PinnedHTTPSConnection") as connection,
+        ):
+            with self.assertRaisesRegex(ValueError, "non-public IP"):
+                generator.fetch_article_text("https://news.example/article")
+
+        connection.assert_not_called()
+
+    def test_rejects_a_mixed_public_and_private_dns_answer(self):
+        mixed_dns_result = PUBLIC_DNS_RESULT + [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.8", 443))
+        ]
+        with (
+            patch.object(generator.socket, "getaddrinfo", return_value=mixed_dns_result),
+            patch.object(generator, "_PinnedHTTPSConnection") as connection,
+        ):
+            with self.assertRaisesRegex(ValueError, "non-public IP"):
+                generator.fetch_article_text("https://news.example/article")
+
+        connection.assert_not_called()
+
+    def test_revalidates_dns_for_redirect_targets(self):
+        redirect_response = MagicMock()
+        redirect_response.status = 302
+        redirect_response.getheader.side_effect = lambda name, default=None: (
+            "https://internal.example/article" if name == "Location" else default
+        )
+        private_dns_result = [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))
+        ]
+        connection = MagicMock()
+        connection.getresponse.return_value = redirect_response
+        with (
+            patch.object(
+                generator.socket,
+                "getaddrinfo",
+                side_effect=[PUBLIC_DNS_RESULT, private_dns_result],
+            ),
+            patch.object(generator, "_PinnedHTTPSConnection", return_value=connection),
+        ):
+            with self.assertRaisesRegex(ValueError, "non-public IP"):
+                generator.fetch_article_text("https://news.example/article")
+
+        connection.close.assert_called_once()
+        redirect_response.close.assert_called_once()
+
+    def test_pins_article_connection_to_a_public_dns_answer(self):
+        response = MagicMock()
+        response.status = 200
+        response.getheader.side_effect = lambda name, default=None: (
+            "text/html; charset=utf-8" if name == "Content-Type" else default
+        )
+        response.read.return_value = b"<article><p>Public article text.</p></article>"
+        connection = MagicMock()
+        connection.getresponse.return_value = response
+        with (
+            patch.object(generator.socket, "getaddrinfo", return_value=PUBLIC_DNS_RESULT),
+            patch.object(
+                generator, "_PinnedHTTPSConnection", return_value=connection
+            ) as pinned_connection,
+        ):
+            article_text = generator.fetch_article_text(
+                "https://news.example/story"
+            )
+
+        self.assertEqual(article_text, "Public article text.")
+        pinned_connection.assert_called_once_with(
+            "news.example", PUBLIC_DNS_RESULT[0], generator.ARTICLE_TIMEOUT
+        )
+        connection.request.assert_called_once()
+        self.assertEqual(connection.request.call_args.args[:2], ("GET", "/story"))
+        connection.close.assert_called_once()
+        response.close.assert_called_once()
+
+    def test_rejects_http_redirects(self):
+        response = MagicMock()
+        response.status = 302
+        response.getheader.side_effect = lambda name, default=None: (
+            "http://news.example/insecure" if name == "Location" else default
+        )
+        connection = MagicMock()
+        connection.getresponse.return_value = response
+        with (
+            patch.object(generator.socket, "getaddrinfo", return_value=PUBLIC_DNS_RESULT),
+            patch.object(generator, "_PinnedHTTPSConnection", return_value=connection),
+        ):
+            with self.assertRaisesRegex(ValueError, "HTTPS"):
+                generator.fetch_article_text("https://news.example/story")
+
+        connection.close.assert_called_once()
+        response.close.assert_called_once()
+
+    def test_rejects_non_https_and_nonstandard_port_article_urls(self):
+        for url in (
+            "http://news.example/article",
+            "https://news.example:8443/article",
+            "https://user:pass@news.example/article",
+            "https://127.0.0.1/article",
+        ):
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                generator.fetch_article_text(url)
 
 
 class ScriptValidationTests(unittest.TestCase):
@@ -114,6 +226,58 @@ class ScriptValidationTests(unittest.TestCase):
         self.assertGreaterEqual(script["duration_seconds"], 120)
         self.assertLessEqual(script["duration_seconds"], 300)
         self.assertEqual(len(script["sections"]), len(generator.SECTION_IDS))
+
+    def test_ollama_uses_fixed_local_endpoint_without_api_key(self):
+        response_body = {
+            "message": {
+                "content": json.dumps(valid_model_script(), ensure_ascii=False)
+            }
+        }
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.read.return_value = json.dumps(response_body).encode("utf-8")
+        story = {
+            "title": "New AI model announced",
+            "source": "Example News",
+            "published": "2026-12-23T00:00:00Z",
+            "link": "https://example.test/article",
+        }
+
+        opener = MagicMock()
+        opener.open.return_value = response
+        with patch.object(
+            generator.urllib.request, "build_opener", return_value=opener
+        ) as build_opener:
+            script = generator.generate_script(
+                story, ARTICLE, None, "local-model:latest", backend="ollama"
+            )
+
+        request = opener.open.call_args.args[0]
+        body = json.loads(request.data)
+        self.assertEqual(request.full_url, "http://127.0.0.1:11434/api/chat")
+        self.assertNotIn("Authorization", request.headers)
+        proxy_handler, redirect_handler = build_opener.call_args.args
+        self.assertEqual(proxy_handler.proxies, {})
+        self.assertIsInstance(redirect_handler, generator._NoRedirectHandler)
+        self.assertEqual(body["model"], "local-model:latest")
+        self.assertFalse(body["stream"])
+        self.assertEqual(body["format"], "json")
+        self.assertEqual(len(script["sections"]), len(generator.SECTION_IDS))
+
+    def test_ollama_cli_does_not_require_openai_key(self):
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch.object(generator, "generate_scripts", return_value=[]) as generate,
+        ):
+            self.assertEqual(
+                generator.main(["--backend", "ollama", "--model", "local-model"]),
+                0,
+            )
+
+        self.assertEqual(
+            generate.call_args.args,
+            ("news.json", "scripts", None, "local-model", "ollama"),
+        )
 
 
 class GenerateScriptsTests(unittest.TestCase):

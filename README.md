@@ -20,4 +20,28 @@ python news_script_generator.py --input news.json --output-dir scripts
 
 The generator fetches each linked HTTPS article, extracts its readable paragraphs, and asks the configured Chat Completions model to write a 2–5 minute voiceover with an introduction, explanation, significance, practical implications, future impact, and conclusion. Set `AI_NEWS_SCRIPT_MODEL` or pass `--model` to select a model; the default is `gpt-4o-mini`. Generation requires an API key and may incur provider charges.
 
+### Local Ollama backend (Windows 11)
+
+The Ollama backend uses only `http://127.0.0.1:11434/api/chat`; its address is fixed in the script and cannot be changed through config or CLI. Install Ollama for Windows from [ollama.com/download](https://ollama.com/download). Set its listener to loopback in PowerShell:
+
+```powershell
+[Environment]::SetEnvironmentVariable("OLLAMA_HOST", "127.0.0.1:11434", "User")
+```
+
+Quit Ollama from the system tray and reopen it so the setting takes effect. Confirm that its listening address is exactly `127.0.0.1` (not `0.0.0.0` or `::`):
+
+```powershell
+Get-NetTCPConnection -LocalPort 11434 -State Listen | Select-Object LocalAddress, LocalPort
+```
+
+Download a model explicitly, then run the generator with that already-installed model:
+
+```powershell
+ollama pull llama3.1:8b
+ollama list
+python .\news_script_generator.py --backend ollama --model llama3.1:8b --input news.json --output-dir scripts
+```
+
+The generator does not download models and does not require `OPENAI_API_KEY` for Ollama. Keep port `11434` off public interfaces; do not expose it through port forwarding, a tunnel, or a reverse proxy. Article URLs and each redirect are checked against DNS, and connections are pinned to resolved public IPs to prevent access to private, local, or service networks.
+
 Each JSON file preserves the ranked order in its filename and contains the six narration sections, exact source-evidence excerpts, a combined `voiceover_text`, estimated duration, source metadata, and a scene-by-scene visual plan. The generator rejects evidence quotes not found verbatim in the article and visual plans that suggest source media. Because licensing cannot be inferred from `news.json`, it requests original AI-generated visuals only. Evidence matching helps detect unsupported output but does not prove that every paraphrase is correctly entailed; review generated scripts against their linked articles before publishing. Article pages that cannot be fetched or parsed, invalid model responses, and generation errors stop the run with an explicit error. News collection and ranking are unchanged.

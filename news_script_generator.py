@@ -1,19 +1,27 @@
 import argparse
+import http.client
 from html.parser import HTMLParser
+import ipaddress
 import json
 import os
 from pathlib import Path
 import re
+import socket
+import ssl
 import sys
 import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
+from email.message import Message
 
 
 API_URL = "https://api.openai.com/v1/chat/completions"
 DEFAULT_MODEL = "gpt-4o-mini"
+OLLAMA_API_URL = "http://127.0.0.1:11434/api/chat"
+DEFAULT_OLLAMA_MODEL = "llama3.1:8b"
 ARTICLE_TIMEOUT = 30
+MAX_REDIRECTS = 5
 MAX_ARTICLE_CHARS = 30_000
 MIN_SCRIPT_WORDS = 260
 MAX_SCRIPT_WORDS = 650
@@ -71,27 +79,161 @@ def extract_article_text(document):
     return text[:MAX_ARTICLE_CHARS]
 
 
-def fetch_article_text(url):
-    parsed = urllib.parse.urlsplit(url)
+def _article_url_parts(url):
+    if not isinstance(url, str) or any(
+        ord(character) < 32 or ord(character) == 127 for character in url
+    ):
+        raise ValueError("Article links must be valid absolute HTTPS URLs")
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        port = parsed.port
+    except ValueError as error:
+        raise ValueError("Article links must be valid absolute HTTPS URLs") from error
     if (
-        parsed.scheme != "https"
+        parsed.scheme.casefold() != "https"
         or not parsed.hostname
         or parsed.username
         or parsed.password
+        or "%" in parsed.hostname
+        or port not in (None, 443)
     ):
-        raise ValueError("Article links must be absolute HTTPS URLs without credentials")
-    request = urllib.request.Request(
-        url,
-        headers={"User-Agent": "AI-News-Engine/1.0", "Accept": "text/html"},
-    )
-    with urllib.request.urlopen(request, timeout=ARTICLE_TIMEOUT) as response:
-        content_type = response.headers.get_content_type()
-        if content_type not in {"text/html", "application/xhtml+xml"}:
-            raise ValueError(f"Expected an HTML article page, got {content_type}")
-        document = response.read(MAX_ARTICLE_CHARS * 4).decode(
-            response.headers.get_content_charset() or "utf-8", errors="replace"
+        raise ValueError(
+            "Article links must use HTTPS on port 443 and contain no credentials"
         )
-    return extract_article_text(document)
+
+    hostname = parsed.hostname
+    try:
+        hostname = ipaddress.ip_address(hostname).compressed
+    except ValueError:
+        try:
+            hostname = hostname.encode("idna").decode("ascii")
+        except UnicodeError as error:
+            raise ValueError("Article link contains an invalid hostname") from error
+
+    path = urllib.parse.quote(
+        parsed.path or "/", safe="/%:@!$&'()*+,;=-._~"
+    )
+    query = urllib.parse.quote(
+        parsed.query, safe="!$&'()*+,;=:/?@%~-._"
+    )
+    target = path + (f"?{query}" if query else "")
+    host_header = f"[{hostname}]" if ":" in hostname else hostname
+    if port:
+        host_header = f"{host_header}:{port}"
+    return parsed, hostname, host_header, target
+
+
+def _public_dns_addresses(hostname, port):
+    try:
+        addresses = socket.getaddrinfo(
+            hostname, port, type=socket.SOCK_STREAM
+        )
+    except OSError as error:
+        raise OSError(f"Could not resolve article host {hostname}: {error}") from error
+    if not addresses:
+        raise OSError(f"Article host {hostname} did not resolve to an IP address")
+
+    for address in addresses:
+        raw_ip = address[4][0].split("%", 1)[0]
+        try:
+            ip = ipaddress.ip_address(raw_ip)
+        except ValueError as error:
+            raise ValueError("Article host resolved to an invalid IP address") from error
+        tunneled_ipv4 = isinstance(ip, ipaddress.IPv6Address) and (
+            ip.ipv4_mapped or ip.sixtofour or ip.teredo
+        )
+        if not ip.is_global or tunneled_ipv4:
+            raise ValueError(
+                f"Article host {hostname} resolves to a non-public IP address"
+            )
+    return addresses
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, hostname, address, timeout):
+        super().__init__(
+            hostname,
+            443,
+            timeout=timeout,
+            context=ssl.create_default_context(),
+        )
+        self.address = address
+
+    def connect(self):
+        family, socktype, proto, _, sockaddr = self.address
+        sock = socket.socket(family, socktype, proto)
+        try:
+            sock.settimeout(self.timeout)
+            sock.connect(sockaddr)
+            self.sock = self._context.wrap_socket(
+                sock, server_hostname=self.host
+            )
+        except Exception:
+            sock.close()
+            raise
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, request, response, code, message, headers, new_url):
+        return None
+
+
+def _open_article_response(url):
+    parsed, hostname, host_header, target = _article_url_parts(url)
+    addresses = _public_dns_addresses(hostname, 443)
+    last_error = None
+    for address in addresses:
+        connection = _PinnedHTTPSConnection(hostname, address, ARTICLE_TIMEOUT)
+        try:
+            connection.request(
+                "GET",
+                target,
+                headers={
+                    "Host": host_header,
+                    "User-Agent": "AI-News-Engine/1.0",
+                    "Accept": "text/html",
+                },
+            )
+            return connection, connection.getresponse()
+        except (OSError, ssl.SSLError, http.client.HTTPException) as error:
+            connection.close()
+            last_error = error
+    raise OSError(f"Could not fetch article from {parsed.hostname}: {last_error}")
+
+
+def fetch_article_text(url):
+    current_url = url
+    for redirect_count in range(MAX_REDIRECTS + 1):
+        connection, response = _open_article_response(current_url)
+        try:
+            if response.status in {301, 302, 303, 307, 308}:
+                location = response.getheader("Location")
+                if not location:
+                    raise ValueError("Article server returned a redirect without a location")
+                if redirect_count == MAX_REDIRECTS:
+                    raise ValueError("Article page exceeded the redirect limit")
+                current_url = urllib.parse.urljoin(current_url, location)
+                continue
+            if response.status != 200:
+                raise RuntimeError(f"Article server returned HTTP {response.status}")
+
+            headers = Message()
+            headers["content-type"] = response.getheader("Content-Type", "")
+            if headers.get_content_type() not in {
+                "text/html",
+                "application/xhtml+xml",
+            }:
+                raise ValueError(
+                    f"Expected an HTML article page, got {headers.get_content_type()}"
+                )
+            document = response.read(MAX_ARTICLE_CHARS * 4).decode(
+                headers.get_content_charset() or "utf-8", errors="replace"
+            )
+            return extract_article_text(document)
+        finally:
+            response.close()
+            connection.close()
+    raise ValueError("Article page exceeded the redirect limit")
 
 
 def _word_count(text):
@@ -189,38 +331,77 @@ def _generation_messages(story, article_text):
     ]
 
 
-def generate_script(story, article_text, api_key, model=DEFAULT_MODEL):
-    request_body = {
-        "model": model,
-        "messages": _generation_messages(story, article_text),
-        "response_format": {"type": "json_object"},
-        "temperature": 0.2,
-    }
+def _request_model_response(url, request_body, headers, backend):
     request = urllib.request.Request(
-        API_URL,
+        url,
         data=json.dumps(request_body).encode("utf-8"),
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        },
+        headers=headers,
         method="POST",
     )
+    provider = "Ollama" if backend == "ollama" else "Script-generation API"
     try:
-        with urllib.request.urlopen(request, timeout=60) as response:
-            payload = json.loads(response.read().decode("utf-8"))
+        if backend == "ollama":
+            opener = urllib.request.build_opener(
+                urllib.request.ProxyHandler({}), _NoRedirectHandler()
+            )
+            response_context = opener.open(request, timeout=60)
+        else:
+            response_context = urllib.request.urlopen(request, timeout=60)
+        with response_context as response:
+            return json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as error:
         detail = error.read().decode("utf-8", errors="replace")
         raise RuntimeError(
-            f"Script-generation API returned HTTP {error.code}: {detail}"
+            f"{provider} returned HTTP {error.code}: {detail}"
         ) from error
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as error:
-        raise RuntimeError(f"Script-generation API request failed: {error}") from error
+        raise RuntimeError(f"{provider} request failed: {error}") from error
+
+
+def generate_script(
+    story, article_text, api_key, model=None, backend="openai"
+):
+    if backend not in {"openai", "ollama"}:
+        raise ValueError("backend must be 'openai' or 'ollama'")
+    model = model or (
+        DEFAULT_OLLAMA_MODEL if backend == "ollama" else DEFAULT_MODEL
+    )
+    if backend == "openai":
+        if not api_key:
+            raise ValueError("OPENAI_API_KEY is required for the OpenAI backend")
+        request_url = API_URL
+        request_body = {
+            "model": model,
+            "messages": _generation_messages(story, article_text),
+            "response_format": {"type": "json_object"},
+            "temperature": 0.2,
+        }
+        request_headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        }
+    else:
+        request_url = OLLAMA_API_URL
+        request_body = {
+            "model": model,
+            "messages": _generation_messages(story, article_text),
+            "format": "json",
+            "stream": False,
+            "options": {"temperature": 0.2},
+        }
+        request_headers = {"Content-Type": "application/json"}
+    payload = _request_model_response(
+        request_url, request_body, request_headers, backend
+    )
 
     try:
-        content = payload["choices"][0]["message"]["content"]
+        if backend == "ollama":
+            content = payload["message"]["content"]
+        else:
+            content = payload["choices"][0]["message"]["content"]
         model_script = json.loads(content)
     except (KeyError, IndexError, TypeError, json.JSONDecodeError) as error:
-        raise ValueError("The script-generation API returned invalid JSON") from error
+        raise ValueError(f"{backend} returned invalid JSON") from error
 
     voiceover, words = _validate_script(model_script, article_text)
     duration = round(words / WORDS_PER_MINUTE * 60)
@@ -252,7 +433,9 @@ def _slug(value):
     return slug[:60] or "story"
 
 
-def generate_scripts(input_path, output_dir, api_key, model=DEFAULT_MODEL):
+def generate_scripts(
+    input_path, output_dir, api_key=None, model=None, backend="openai"
+):
     with Path(input_path).open(encoding="utf-8") as file:
         news_data = json.load(file)
     stories = news_data.get("news") if isinstance(news_data, dict) else None
@@ -267,7 +450,7 @@ def generate_scripts(input_path, output_dir, api_key, model=DEFAULT_MODEL):
         ):
             raise ValueError(f"Ranked story {index} is missing required string fields")
         article_text = fetch_article_text(story["link"])
-        script = generate_script(story, article_text, api_key, model)
+        script = generate_script(story, article_text, api_key, model, backend)
         generated.append((index, story, script))
 
     destination = Path(output_dir)
@@ -291,17 +474,29 @@ def main(argv=None):
         "--output-dir", default="scripts", help="Directory for script JSON files"
     )
     parser.add_argument(
+        "--backend",
+        choices=("openai", "ollama"),
+        default="openai",
+        help="Script-generation backend (default: openai)",
+    )
+    parser.add_argument(
         "--model",
-        default=os.environ.get("AI_NEWS_SCRIPT_MODEL", DEFAULT_MODEL),
-        help="Chat Completions model (default: AI_NEWS_SCRIPT_MODEL or gpt-4o-mini)",
+        help="Model name (Ollama uses an already-installed local model)",
     )
     args = parser.parse_args(argv)
-    api_key = os.environ.get("OPENAI_API_KEY")
-    if not api_key:
+    model = args.model or os.environ.get("AI_NEWS_SCRIPT_MODEL")
+    if not model:
+        model = (
+            DEFAULT_OLLAMA_MODEL if args.backend == "ollama" else DEFAULT_MODEL
+        )
+    api_key = os.environ.get("OPENAI_API_KEY") if args.backend == "openai" else None
+    if args.backend == "openai" and not api_key:
         parser.error("Set OPENAI_API_KEY to enable script generation")
 
     try:
-        paths = generate_scripts(args.input, args.output_dir, api_key, args.model)
+        paths = generate_scripts(
+            args.input, args.output_dir, api_key, model, args.backend
+        )
     except (OSError, ValueError, RuntimeError, json.JSONDecodeError) as error:
         print(f"Script generation failed: {error}", file=sys.stderr)
         return 1
