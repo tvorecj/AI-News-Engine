@@ -37,6 +37,18 @@ def rss_feed(items):
     return f"<rss><channel>{xml_items}</channel></rss>".encode()
 
 
+def atom_feed(items):
+    entries = "".join(
+        "<entry>"
+        f"<title>{title}</title>"
+        f'<link href="{link}" rel="alternate" />'
+        f"<updated>{published}</updated>"
+        "</entry>"
+        for title, link, published in items
+    )
+    return f'<feed xmlns="http://www.w3.org/2005/Atom">{entries}</feed>'.encode()
+
+
 def rfc_date(value):
     return value.strftime("%a, %d %b %Y %H:%M:%S +0000")
 
@@ -103,6 +115,7 @@ class FetchNewsTests(unittest.TestCase):
                         ("At boundary", "https://news.test/boundary", rfc_date(boundary)),
                         ("Too old", "https://news.test/old", rfc_date(old)),
                         ("Future", "https://news.test/future", rfc_date(future)),
+                        ("Malformed link", "https://[invalid", rfc_date(NOW)),
                     ]
                 )
             )
@@ -127,7 +140,11 @@ class FetchNewsTests(unittest.TestCase):
                 rss_feed(
                     [
                         ("Earlier story", "https://news.test/earlier", rfc_date(earlier)),
-                        ("Duplicate story", "https://news.test/story#section", rfc_date(later)),
+                        (
+                            "Duplicate story",
+                            "https://news.test/story?utm_source=feed#section",
+                            rfc_date(later),
+                        ),
                     ]
                 )
             ),
@@ -148,6 +165,67 @@ class FetchNewsTests(unittest.TestCase):
             [item["title"] for item in result["news"]],
             ["Latest story", "Duplicate story", "Earlier story"],
         )
+
+    def test_selects_three_most_relevant_items_and_deduplicates_titles_and_tracking_urls(self):
+        sources = {"Feed": "https://feed.test/rss"}
+        responses = {
+            sources["Feed"]: FakeResponse(
+                rss_feed(
+                    [
+                        ("General update", "https://news.test/general", rfc_date(NOW)),
+                        (
+                            "Robotics breakthrough",
+                            "https://news.test/robotics",
+                            rfc_date(NOW - timedelta(hours=24)),
+                        ),
+                        (
+                            "Microsoft Copilot Windows Robotics launch",
+                            "https://news.test/copilot?utm_source=feed",
+                            rfc_date(NOW - timedelta(hours=36)),
+                        ),
+                        (
+                            "Windows update",
+                            "https://news.test/windows",
+                            rfc_date(NOW - timedelta(hours=12)),
+                        ),
+                        (
+                            "Windows update!",
+                            "https://news.test/windows-copy",
+                            rfc_date(NOW - timedelta(hours=1)),
+                        ),
+                    ]
+                )
+            )
+        }
+
+        result = self.fetch(sources, responses)
+
+        self.assertEqual(
+            [item["title"] for item in result["news"]],
+            [
+                "Microsoft Copilot Windows Robotics launch",
+                "Windows update!",
+                "Robotics breakthrough",
+            ],
+        )
+        self.assertEqual(len(result["news"]), 3)
+
+    def test_atom_feed_is_supported_and_empty_rss_is_not_a_source_error(self):
+        sources = {"Atom": "https://atom.test/feed", "RSS": "https://rss.test/feed"}
+        responses = {
+            sources["Atom"]: FakeResponse(
+                atom_feed(
+                    [("AI news", "https://news.test/ai", NOW.isoformat().replace("+00:00", "Z"))]
+                )
+            ),
+            sources["RSS"]: FakeResponse(rss_feed([])),
+        }
+
+        result = self.fetch(sources, responses)
+
+        self.assertEqual(result["status"], "success")
+        self.assertEqual(result["errors"], {})
+        self.assertEqual([item["title"] for item in result["news"]], ["AI news"])
 
 
 if __name__ == "__main__":
