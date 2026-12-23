@@ -34,7 +34,7 @@ Quit Ollama from the system tray and reopen it so the setting takes effect. Conf
 Get-NetTCPConnection -LocalPort 11434 -State Listen | Select-Object LocalAddress, LocalPort
 ```
 
-For an NVIDIA RTX 3060 with 6 GB VRAM, Qwen3 4B is the recommended local model. The generator defaults to `qwen3:4b`, requests a 12,288-token context and caps generation at 3,072 tokens; actual memory use depends on the Ollama build and installed model quantization. Close other GPU-heavy applications if Ollama cannot load the model. Download the model explicitly, then run the generator:
+For an NVIDIA RTX 3060 with 6 GB VRAM, Qwen3 4B is the recommended local model. The generator defaults to `qwen3:4b`, requests a 12,288-token context, disables Qwen3's thinking output with the `/api/chat` `think: false` option, and caps generation at 3,072 tokens; actual memory use depends on the Ollama build and installed model quantization. Close other GPU-heavy applications if Ollama cannot load the model. If a response is invalid, diagnostics report `done_reason`, `eval_count`, content length, JSON validity, and whether the generation limit may have truncated the response. They never include article text, response content, or model thinking. Download the model explicitly, then run the generator:
 
 ```powershell
 ollama pull qwen3:4b

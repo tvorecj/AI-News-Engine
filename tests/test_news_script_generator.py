@@ -1,9 +1,11 @@
+import io
 import json
 import os
 import socket
 import tempfile
 import unittest
 from pathlib import Path
+from urllib.error import HTTPError
 from unittest.mock import MagicMock, patch
 
 import news_script_generator as generator
@@ -261,10 +263,79 @@ class ScriptValidationTests(unittest.TestCase):
         self.assertIsInstance(redirect_handler, generator._NoRedirectHandler)
         self.assertEqual(body["model"], "local-model:latest")
         self.assertFalse(body["stream"])
+        self.assertFalse(body["think"])
         self.assertEqual(body["format"], generator.OLLAMA_SCRIPT_SCHEMA)
         self.assertEqual(body["options"]["num_ctx"], 12_288)
-        self.assertEqual(body["options"]["num_predict"], 3_072)
+        self.assertEqual(body["options"]["num_predict"], generator.OLLAMA_NUM_PREDICT)
         self.assertEqual(len(script["sections"]), len(generator.SECTION_IDS))
+
+    def test_ollama_diagnoses_truncated_json_without_logging_model_content(self):
+        private_content = '{"sections": ["private response text'
+        truncated_response = {
+            "done_reason": "length",
+            "eval_count": generator.OLLAMA_NUM_PREDICT,
+            "message": {
+                "content": private_content,
+                "thinking": "private internal reasoning",
+            },
+        }
+        valid_response = {
+            "message": {
+                "content": json.dumps(valid_model_script(), ensure_ascii=False)
+            }
+        }
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.read.side_effect = [
+            json.dumps(truncated_response).encode("utf-8"),
+            json.dumps(valid_response).encode("utf-8"),
+        ]
+        opener = MagicMock()
+        opener.open.return_value = response
+        story = {
+            "title": "New AI model announced",
+            "source": "Example News",
+            "published": "2026-12-23T00:00:00Z",
+            "link": "https://example.test/article",
+        }
+
+        with (
+            patch.object(generator.urllib.request, "build_opener", return_value=opener),
+            self.assertLogs(level="WARNING") as captured,
+        ):
+            generator.generate_script(
+                story, ARTICLE, None, "qwen3:4b", backend="ollama"
+            )
+
+        diagnostics = "\n".join(captured.output)
+        self.assertIn("done_reason=length", diagnostics)
+        self.assertIn(f"eval_count={generator.OLLAMA_NUM_PREDICT}", diagnostics)
+        self.assertIn(f"content_chars={len(private_content)}", diagnostics)
+        self.assertIn("content_json=invalid", diagnostics)
+        self.assertIn("truncation_suspected=True", diagnostics)
+        self.assertNotIn(private_content, diagnostics)
+        self.assertNotIn("private internal reasoning", diagnostics)
+        self.assertNotIn(ARTICLE, diagnostics)
+
+    def test_ollama_http_error_does_not_log_response_body(self):
+        private_body = b"private article text and internal reasoning"
+        opener = MagicMock()
+        opener.open.side_effect = HTTPError(
+            generator.OLLAMA_API_URL,
+            500,
+            "server error",
+            {},
+            io.BytesIO(private_body),
+        )
+        with (
+            patch.object(generator.urllib.request, "build_opener", return_value=opener),
+            self.assertRaisesRegex(RuntimeError, "Ollama returned HTTP 500") as raised,
+        ):
+            generator._request_model_response(
+                generator.OLLAMA_API_URL, {}, {}, "ollama"
+            )
+
+        self.assertNotIn(private_body.decode(), str(raised.exception))
 
     def test_ollama_retries_an_invalid_structure_once(self):
         invalid_response = {"message": {"content": '{"visual_plan": []}'}}

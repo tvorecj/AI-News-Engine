@@ -3,6 +3,7 @@ import http.client
 from html.parser import HTMLParser
 import ipaddress
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -20,6 +21,7 @@ API_URL = "https://api.openai.com/v1/chat/completions"
 DEFAULT_MODEL = "gpt-4o-mini"
 OLLAMA_API_URL = "http://127.0.0.1:11434/api/chat"
 DEFAULT_OLLAMA_MODEL = "qwen3:4b"
+OLLAMA_NUM_PREDICT = 3_072
 ARTICLE_TIMEOUT = 30
 MAX_REDIRECTS = 5
 MAX_ARTICLE_CHARS = 30_000
@@ -392,12 +394,45 @@ def _request_model_response(url, request_body, headers, backend):
         with response_context as response:
             return json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as error:
-        detail = error.read().decode("utf-8", errors="replace")
         raise RuntimeError(
-            f"{provider} returned HTTP {error.code}: {detail}"
+            f"{provider} returned HTTP {error.code}"
         ) from error
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as error:
         raise RuntimeError(f"{provider} request failed: {error}") from error
+
+
+def _ollama_response_diagnostics(payload, num_predict):
+    message = payload.get("message") if isinstance(payload, dict) else None
+    content = message.get("content") if isinstance(message, dict) else None
+    done_reason = payload.get("done_reason") if isinstance(payload, dict) else None
+    if not isinstance(done_reason, str) or not re.fullmatch(
+        r"[a-zA-Z_-]{1,32}", done_reason
+    ):
+        done_reason = "unknown"
+    eval_count = payload.get("eval_count") if isinstance(payload, dict) else None
+    if not isinstance(eval_count, int) or isinstance(eval_count, bool):
+        eval_count = None
+
+    content_is_json = False
+    content_chars = len(content) if isinstance(content, str) else 0
+    if isinstance(content, str):
+        try:
+            json.loads(content)
+        except json.JSONDecodeError:
+            pass
+        else:
+            content_is_json = True
+
+    limit_reached = done_reason == "length" or (
+        eval_count is not None and eval_count >= num_predict
+    )
+    return (
+        f"done_reason={done_reason} "
+        f"eval_count={eval_count if eval_count is not None else 'unknown'} "
+        f"num_predict={num_predict} content_chars={content_chars} "
+        f"content_json={'valid' if content_is_json else 'invalid'} "
+        f"truncation_suspected={limit_reached}"
+    )
 
 
 def generate_script(
@@ -429,10 +464,11 @@ def generate_script(
             "messages": _generation_messages(story, article_text),
             "format": OLLAMA_SCRIPT_SCHEMA,
             "stream": False,
+            "think": False,
             "options": {
                 "temperature": 0.2,
                 "num_ctx": 12_288,
-                "num_predict": 3_072,
+                "num_predict": OLLAMA_NUM_PREDICT,
             },
         }
         request_headers = {"Content-Type": "application/json"}
@@ -449,12 +485,22 @@ def generate_script(
                 content = payload["choices"][0]["message"]["content"]
             model_script = json.loads(content)
         except (KeyError, IndexError, TypeError, json.JSONDecodeError) as error:
+            if backend == "ollama":
+                logging.warning(
+                    "Ollama response diagnostics: %s",
+                    _ollama_response_diagnostics(payload, OLLAMA_NUM_PREDICT),
+                )
             validation_error = ValueError(f"{backend} returned invalid JSON")
             validation_error.__cause__ = error
         else:
             try:
                 voiceover, words = _validate_script(model_script, article_text)
             except ValueError as error:
+                if backend == "ollama":
+                    logging.warning(
+                        "Ollama response diagnostics: %s",
+                        _ollama_response_diagnostics(payload, OLLAMA_NUM_PREDICT),
+                    )
                 validation_error = error
             else:
                 break
