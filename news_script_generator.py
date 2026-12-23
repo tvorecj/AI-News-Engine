@@ -26,7 +26,9 @@ ARTICLE_TIMEOUT = 30
 MAX_REDIRECTS = 5
 MAX_ARTICLE_CHARS = 30_000
 MAX_MODEL_ATTEMPTS = 2
-MIN_SCRIPT_WORDS = 260
+MIN_SCRIPT_WORDS = 120
+SHORT_SCRIPT_MAX_WORDS = 259
+STANDARD_SCRIPT_MIN_WORDS = 260
 MAX_SCRIPT_WORDS = 650
 WORDS_PER_MINUTE = 130
 MIN_SECTION_WORDS = {
@@ -48,6 +50,7 @@ SECTION_IDS = (
 OLLAMA_SCRIPT_SCHEMA = {
     "type": "object",
     "properties": {
+        "script_type": {"type": "string", "enum": ["short", "standard"]},
         "sections": {
             "type": "array",
             "items": {
@@ -294,9 +297,16 @@ class VoiceoverLengthError(ValueError):
     def __init__(self, words):
         self.words = words
         super().__init__(
-            f"Voiceover must contain {MIN_SCRIPT_WORDS}–{MAX_SCRIPT_WORDS} words; "
-            f"got {words}"
+            f"Voiceover must contain {MIN_SCRIPT_WORDS}–{MAX_SCRIPT_WORDS} words "
+            f"(short: {MIN_SCRIPT_WORDS}–{SHORT_SCRIPT_MAX_WORDS}, "
+            f"standard: {STANDARD_SCRIPT_MIN_WORDS}–{MAX_SCRIPT_WORDS}); got {words}"
         )
+
+
+def _script_type(words):
+    if words < STANDARD_SCRIPT_MIN_WORDS:
+        return "short"
+    return "standard"
 
 
 def _validate_script(script, article_text):
@@ -342,7 +352,9 @@ def _validate_script(script, article_text):
 
     voiceover = "\n\n".join(section["narration"].strip() for section in sections)
     words = _word_count(voiceover)
-    if not MIN_SCRIPT_WORDS <= words <= MAX_SCRIPT_WORDS:
+    if words < MIN_SCRIPT_WORDS:
+        raise VoiceoverLengthError(words)
+    if words > MAX_SCRIPT_WORDS:
         raise VoiceoverLengthError(words)
     return voiceover, words
 
@@ -385,9 +397,12 @@ def _generation_messages(story, article_text):
         "джерело не підтверджує конкретний практичний наслідок або прогноз, не вигадуй "
         "їх: зосередься в цьому розділі на релевантних фактах, які стаття підтверджує. "
         "Не вигадуй деталей для заповнення хронометражу й не повторюй одну думку "
-        "різними словами. Плануй 300–400 слів озвучення (допустимий діапазон "
-        "260–650): вступ 30–45 слів, пояснення новини 70–110, значення 50–75, "
+        "різними словами. Основні сюжети бажано планувати на 260–650 слів: "
+        "вступ 30–45 слів, пояснення новини 70–110, значення 50–75, "
         "практичні наслідки 45–70, майбутній вплив 45–70 і висновок 30–45. "
+        "Якщо джерела недостатньо для довшого матеріалу, дозволено короткий "
+        "сценарій на 120–259 слів замість штучного розтягання тексту. "
+        "Сценарії коротші за 120 слів заборонені. "
         "Спирайся лише на конкретні відомості статті; якщо для розділу немає "
         "підтверджень, не заповнюй його припущеннями. Візуали — лише оригінальні "
         "AI-generated концепції; не пропонуй зображення або відео зі статті."
@@ -402,7 +417,9 @@ def _generation_messages(story, article_text):
             "полями scene (ціле число), description (українською), asset_type "
             "(завжди original_ai_generated). Вступ має зацікавити, завершення — бути "
             "стислим. Орієнтуйся на зазначену кількість слів у кожному розділі "
-            "та загалом на 300–400 слів. Усі факти повинні мати дослівні докази; "
+            "та загалом на 260–650 слів. Якщо джерела недостатньо детальні, "
+            "дозволено короткий сценарій на 120–259 слів, але не менше 120; "
+            "не додавай загальних фраз заради обсягу. Усі факти повинні мати дослівні докази; "
             "не додавай повторів або загальних фраз заради обсягу."
         ),
         "story": {
@@ -492,6 +509,8 @@ def _regenerate_sections(
     request_headers,
     task_description=None,
     minimum_words_by_section=None,
+    require_expansion=False,
+    require_no_shortening=False,
 ):
     messages = _section_regeneration_messages(
         story,
@@ -553,6 +572,7 @@ def _regenerate_sections(
         )
 
     replacements = {}
+    original_by_id = {section["id"]: section for section in model_script["sections"]}
     for section in regenerated_sections:
         narration = section.get("narration")
         quotes = section.get("evidence_quotes")
@@ -565,6 +585,23 @@ def _regenerate_sections(
         if any(quote not in article_text for quote in quotes):
             raise ValueError(
                 f"Section {section['id']} contains an evidence quote not found in the article"
+            )
+        original = original_by_id[section["id"]]
+        original_words = _word_count(original["narration"])
+        replacement_words = _word_count(narration)
+        original_normalized = re.sub(r"\s+", " ", original["narration"].strip())
+        replacement_normalized = re.sub(r"\s+", " ", narration.strip())
+        if require_expansion and (
+            replacement_words <= original_words
+            or replacement_normalized == original_normalized
+        ):
+            raise ValueError(
+                f"Section {section['id']} regeneration cannot replace it with "
+                "shorter or unchanged text"
+            )
+        if require_no_shortening and replacement_words < original_words:
+            raise ValueError(
+                f"Section {section['id']} regeneration cannot replace it with less text"
             )
         replacements[section["id"]] = section
 
@@ -593,6 +630,7 @@ def _regenerate_missing_evidence(
         backend,
         request_url,
         request_headers,
+        require_no_shortening=True,
     )
 
 
@@ -627,6 +665,7 @@ def _regenerate_short_sections(
         minimum_words_by_section={
             section_id: MIN_SECTION_WORDS[section_id] for section_id in section_ids
         },
+        require_expansion=True,
     )
 
 
@@ -640,8 +679,11 @@ def _regenerate_short_voiceover(
     request_headers,
     length_error,
 ):
-    if length_error.words >= MIN_SCRIPT_WORDS:
-        raise length_error
+    if length_error.words < MIN_SCRIPT_WORDS:
+        raise ValueError(
+            f"Сценарій відхилено: озвучення містить лише {length_error.words} слів; "
+            f"допустимий мінімум — {MIN_SCRIPT_WORDS}."
+        )
 
     short_sections = [
         section["id"]
@@ -796,17 +838,11 @@ def generate_script(
                 voiceover, words = _validate_script(model_script, article_text)
             except VoiceoverLengthError as error:
                 if error.words < MIN_SCRIPT_WORDS:
-                    voiceover, words = _regenerate_short_voiceover(
-                        story,
-                        article_text,
-                        model_script,
-                        model,
-                        backend,
-                        request_url,
-                        request_headers,
-                        error,
-                    )
-                    break
+                    raise ValueError(
+                        f"Сценарій відхилено: озвучення містить лише "
+                        f"{error.words} слів; допустимий мінімум — "
+                        f"{MIN_SCRIPT_WORDS}."
+                    ) from error
                 if backend == "ollama":
                     logging.warning(
                         "Ollama response diagnostics: %s",
@@ -837,16 +873,11 @@ def generate_script(
                     try:
                         voiceover, words = _validate_script(model_script, article_text)
                     except VoiceoverLengthError as error:
-                        voiceover, words = _regenerate_short_voiceover(
-                            story,
-                            article_text,
-                            model_script,
-                            model,
-                            backend,
-                            request_url,
-                            request_headers,
-                            error,
-                        )
+                        raise ValueError(
+                            f"Сценарій відхилено: озвучення містить лише "
+                            f"{error.words} слів; допустимий мінімум — "
+                            f"{MIN_SCRIPT_WORDS}."
+                        ) from error
                     break
             else:
                 break
@@ -860,8 +891,7 @@ def generate_script(
         )
 
     duration = round(words / WORDS_PER_MINUTE * 60)
-    if not 120 <= duration <= 300:
-        raise ValueError(f"Estimated voiceover duration is outside 2–5 minutes: {duration}s")
+    script_type = _script_type(words)
 
     return {
         "source": {
@@ -872,6 +902,7 @@ def generate_script(
         },
         "language": "uk",
         "duration_seconds": duration,
+        "script_type": script_type,
         "sections": model_script["sections"],
         "voiceover_text": voiceover,
         "visual_plan": model_script["visual_plan"],
