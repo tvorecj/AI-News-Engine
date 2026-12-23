@@ -45,6 +45,13 @@ def valid_model_script():
     }
 
 
+def short_model_script():
+    script = valid_model_script()
+    for section in script["sections"]:
+        section["narration"] = "Короткий текст із джерела."
+    return script
+
+
 class ArticleTextTests(unittest.TestCase):
     def test_extracts_paragraphs_and_ignores_navigation_and_scripts(self):
         document = (
@@ -216,6 +223,14 @@ class ScriptValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "must contain"):
             generator._validate_script(script, ARTICLE)
 
+    def test_rejects_voiceover_that_exceeds_word_limit(self):
+        script = valid_model_script()
+        for section in script["sections"]:
+            section["narration"] = " ".join(["Підтверджений факт."] * 55)
+
+        with self.assertRaisesRegex(ValueError, "got 660"):
+            generator._validate_script(script, ARTICLE)
+
     def test_generate_script_parses_model_response_and_estimates_duration(self):
         response_body = {
             "choices": [
@@ -384,6 +399,101 @@ class ScriptValidationTests(unittest.TestCase):
         self.assertEqual(opener.open.call_count, 2)
         retry_body = json.loads(opener.open.call_args.args[0].data)
         self.assertEqual(retry_body["messages"][-1]["role"], "user")
+
+    def test_ollama_regenerates_only_short_sections_with_word_targets(self):
+        short_script = short_model_script()
+        expanded_script = valid_model_script()
+        response_bodies = [
+            {"message": {"content": json.dumps(short_script, ensure_ascii=False)}},
+            {
+                "message": {
+                    "content": json.dumps(
+                        {"sections": expanded_script["sections"]},
+                        ensure_ascii=False,
+                    )
+                }
+            },
+        ]
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.read.side_effect = [
+            json.dumps(body).encode("utf-8") for body in response_bodies
+        ]
+        opener = MagicMock()
+        opener.open.return_value = response
+        story = {
+            "title": "New AI model announced",
+            "source": "Example News",
+            "published": "2026-12-23T00:00:00Z",
+            "link": "https://example.test/article",
+        }
+
+        with patch.object(
+            generator.urllib.request, "build_opener", return_value=opener
+        ):
+            script = generator.generate_script(
+                story, ARTICLE, None, "qwen3:4b", backend="ollama"
+            )
+
+        self.assertGreaterEqual(
+            generator._word_count(script["voiceover_text"]),
+            generator.MIN_SCRIPT_WORDS,
+        )
+        self.assertEqual(opener.open.call_count, 2)
+        retry_body = json.loads(opener.open.call_args.args[0].data)
+        self.assertEqual(
+            retry_body["format"]["properties"]["sections"]["items"]["properties"][
+                "id"
+            ]["enum"],
+            list(generator.SECTION_IDS),
+        )
+        retry_task = json.loads(retry_body["messages"][-1]["content"])
+        self.assertEqual(
+            retry_task["minimum_words_by_section"],
+            generator.MIN_SECTION_WORDS,
+        )
+        self.assertIn(ARTICLE, retry_task["source_article_text"])
+
+    def test_ollama_refuses_to_pad_when_grounded_retry_is_still_short(self):
+        short_script = short_model_script()
+        response_bodies = [
+            {"message": {"content": json.dumps(short_script, ensure_ascii=False)}},
+            {
+                "message": {
+                    "content": json.dumps(
+                        {"sections": short_script["sections"]}, ensure_ascii=False
+                    )
+                }
+            },
+        ]
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.read.side_effect = [
+            json.dumps(body).encode("utf-8") for body in response_bodies
+        ]
+        opener = MagicMock()
+        opener.open.return_value = response
+        story = {
+            "title": "New AI model announced",
+            "source": "Example News",
+            "published": "2026-12-23T00:00:00Z",
+            "link": "https://example.test/article",
+        }
+
+        with (
+            patch.object(
+                generator.urllib.request, "build_opener", return_value=opener
+            ),
+            self.assertRaisesRegex(
+                ValueError,
+                "не містить достатньо перевірених відомостей",
+            ),
+        ):
+            generator.generate_script(
+                story, ARTICLE, None, "qwen3:4b", backend="ollama"
+            )
+
+        self.assertEqual(opener.open.call_count, 2)
 
     def test_ollama_regenerates_only_sections_missing_evidence(self):
         original_script = valid_model_script()
