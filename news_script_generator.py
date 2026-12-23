@@ -29,6 +29,14 @@ MAX_MODEL_ATTEMPTS = 2
 MIN_SCRIPT_WORDS = 260
 MAX_SCRIPT_WORDS = 650
 WORDS_PER_MINUTE = 130
+MIN_SECTION_WORDS = {
+    "introduction": 30,
+    "news_explanation": 70,
+    "why_it_matters": 50,
+    "practical_implications": 45,
+    "future_impact": 45,
+    "conclusion": 30,
+}
 SECTION_IDS = (
     "introduction",
     "news_explanation",
@@ -282,6 +290,15 @@ def _word_count(text):
     return len(re.findall(r"\b[\w'-]+\b", text, flags=re.UNICODE))
 
 
+class VoiceoverLengthError(ValueError):
+    def __init__(self, words):
+        self.words = words
+        super().__init__(
+            f"Voiceover must contain {MIN_SCRIPT_WORDS}–{MAX_SCRIPT_WORDS} words; "
+            f"got {words}"
+        )
+
+
 def _validate_script(script, article_text):
     if not isinstance(script, dict) or not isinstance(script.get("sections"), list):
         raise ValueError("The model response must contain a sections array")
@@ -326,9 +343,7 @@ def _validate_script(script, article_text):
     voiceover = "\n\n".join(section["narration"].strip() for section in sections)
     words = _word_count(voiceover)
     if not MIN_SCRIPT_WORDS <= words <= MAX_SCRIPT_WORDS:
-        raise ValueError(
-            f"Voiceover must contain {MIN_SCRIPT_WORDS}–{MAX_SCRIPT_WORDS} words; got {words}"
-        )
+        raise VoiceoverLengthError(words)
     return voiceover, words
 
 
@@ -369,9 +384,13 @@ def _generation_messages(story, article_text):
         "Кожен розділ сценарію мусить містити щонайменше одну дослівну цитату. Якщо "
         "джерело не підтверджує конкретний практичний наслідок або прогноз, не вигадуй "
         "їх: зосередься в цьому розділі на релевантних фактах, які стаття підтверджує. "
-        "Не вигадуй деталей для заповнення хронометражу. Плануй 2–5 хвилин озвучення "
-        "(260–650 слів). Візуали — лише оригінальні AI-generated концепції; не "
-        "пропонуй зображення або відео зі статті."
+        "Не вигадуй деталей для заповнення хронометражу й не повторюй одну думку "
+        "різними словами. Плануй 300–400 слів озвучення (допустимий діапазон "
+        "260–650): вступ 30–45 слів, пояснення новини 70–110, значення 50–75, "
+        "практичні наслідки 45–70, майбутній вплив 45–70 і висновок 30–45. "
+        "Спирайся лише на конкретні відомості статті; якщо для розділу немає "
+        "підтверджень, не заповнюй його припущеннями. Візуали — лише оригінальні "
+        "AI-generated концепції; не пропонуй зображення або відео зі статті."
     )
     user_message = {
         "task": (
@@ -382,7 +401,9 @@ def _generation_messages(story, article_text):
             "evidence_quotes (масив точних фрагментів). visual_plan — масив сцен із "
             "полями scene (ціле число), description (українською), asset_type "
             "(завжди original_ai_generated). Вступ має зацікавити, завершення — бути "
-            "стислим. Усі факти повинні мати дослівні докази."
+            "стислим. Орієнтуйся на зазначену кількість слів у кожному розділі "
+            "та загалом на 300–400 слів. Усі факти повинні мати дослівні докази; "
+            "не додавай повторів або загальних фраз заради обсягу."
         ),
         "story": {
             "title": story["title"],
@@ -426,10 +447,17 @@ def _section_regeneration_schema(section_ids):
     }
 
 
-def _section_regeneration_messages(story, article_text, section_ids):
+def _section_regeneration_messages(
+    story,
+    article_text,
+    section_ids,
+    task_description=None,
+    minimum_words_by_section=None,
+):
     messages = _generation_messages(story, article_text)
     task = {
-        "task": (
+        "task": task_description
+        or (
             "Згенеруй заново лише перелічені проблемні розділи. Поверни JSON-об'єкт "
             "лише з ключем sections; кожен елемент має id, narration та "
             "evidence_quotes. Для кожного розділу обов'язково наведи щонайменше одну "
@@ -447,11 +475,13 @@ def _section_regeneration_messages(story, article_text, section_ids):
         },
         "source_article_text": article_text,
     }
+    if minimum_words_by_section:
+        task["minimum_words_by_section"] = minimum_words_by_section
     messages[-1]["content"] = json.dumps(task, ensure_ascii=False)
     return messages
 
 
-def _regenerate_missing_evidence(
+def _regenerate_sections(
     story,
     article_text,
     model_script,
@@ -460,8 +490,16 @@ def _regenerate_missing_evidence(
     backend,
     request_url,
     request_headers,
+    task_description=None,
+    minimum_words_by_section=None,
 ):
-    messages = _section_regeneration_messages(story, article_text, section_ids)
+    messages = _section_regeneration_messages(
+        story,
+        article_text,
+        section_ids,
+        task_description,
+        minimum_words_by_section,
+    )
     if backend == "ollama":
         request_body = {
             "model": model,
@@ -534,6 +572,105 @@ def _regenerate_missing_evidence(
         replacements.get(section["id"], section)
         for section in model_script["sections"]
     ]
+
+
+def _regenerate_missing_evidence(
+    story,
+    article_text,
+    model_script,
+    section_ids,
+    model,
+    backend,
+    request_url,
+    request_headers,
+):
+    _regenerate_sections(
+        story,
+        article_text,
+        model_script,
+        section_ids,
+        model,
+        backend,
+        request_url,
+        request_headers,
+    )
+
+
+def _regenerate_short_sections(
+    story,
+    article_text,
+    model_script,
+    section_ids,
+    model,
+    backend,
+    request_url,
+    request_headers,
+):
+    _regenerate_sections(
+        story,
+        article_text,
+        model_script,
+        section_ids,
+        model,
+        backend,
+        request_url,
+        request_headers,
+        task_description=(
+            "Перепиши лише перелічені короткі розділи, зберігаючи їхній зміст і "
+            "додаючи більше конкретних пояснень, які прямо підтверджує стаття. "
+            "Дотримуйся мінімуму слів для кожного розділу, наведеного нижче. Не "
+            "повторюй уже сказане, не додавай загальних фраз, припущень, вигаданих "
+            "наслідків чи нових фактів. Кожне фактичне твердження має бути "
+            "підтверджене дослівною цитатою у evidence_quotes; якщо стаття не дає "
+            "достатньо матеріалу, не розтягуй текст штучно."
+        ),
+        minimum_words_by_section={
+            section_id: MIN_SECTION_WORDS[section_id] for section_id in section_ids
+        },
+    )
+
+
+def _regenerate_short_voiceover(
+    story,
+    article_text,
+    model_script,
+    model,
+    backend,
+    request_url,
+    request_headers,
+    length_error,
+):
+    if length_error.words >= MIN_SCRIPT_WORDS:
+        raise length_error
+
+    short_sections = [
+        section["id"]
+        for section in model_script["sections"]
+        if _word_count(section["narration"]) < MIN_SECTION_WORDS[section["id"]]
+    ]
+    _regenerate_short_sections(
+        story,
+        article_text,
+        model_script,
+        short_sections,
+        model,
+        backend,
+        request_url,
+        request_headers,
+    )
+    try:
+        return _validate_script(model_script, article_text)
+    except VoiceoverLengthError as retry_error:
+        if retry_error.words < MIN_SCRIPT_WORDS:
+            raise ValueError(
+                "Не вдалося створити сценарій щонайменше на "
+                f"{MIN_SCRIPT_WORDS} слів на основі джерела "
+                f"(після повторної генерації — {retry_error.words} слів). "
+                "Текст не буде штучно доповнено непідтвердженими чи "
+                "повторюваними фразами; можливо, стаття не містить "
+                "достатньо перевірених відомостей."
+            ) from retry_error
+        raise
 
 
 def _request_model_response(url, request_body, headers, backend):
@@ -657,6 +794,25 @@ def generate_script(
         else:
             try:
                 voiceover, words = _validate_script(model_script, article_text)
+            except VoiceoverLengthError as error:
+                if error.words < MIN_SCRIPT_WORDS:
+                    voiceover, words = _regenerate_short_voiceover(
+                        story,
+                        article_text,
+                        model_script,
+                        model,
+                        backend,
+                        request_url,
+                        request_headers,
+                        error,
+                    )
+                    break
+                if backend == "ollama":
+                    logging.warning(
+                        "Ollama response diagnostics: %s",
+                        _ollama_response_diagnostics(payload, OLLAMA_NUM_PREDICT),
+                    )
+                validation_error = error
             except ValueError as error:
                 if backend == "ollama":
                     logging.warning(
@@ -678,7 +834,19 @@ def generate_script(
                         request_url,
                         request_headers,
                     )
-                    voiceover, words = _validate_script(model_script, article_text)
+                    try:
+                        voiceover, words = _validate_script(model_script, article_text)
+                    except VoiceoverLengthError as error:
+                        voiceover, words = _regenerate_short_voiceover(
+                            story,
+                            article_text,
+                            model_script,
+                            model,
+                            backend,
+                            request_url,
+                            request_headers,
+                            error,
+                        )
                     break
             else:
                 break
