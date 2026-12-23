@@ -261,8 +261,76 @@ class ScriptValidationTests(unittest.TestCase):
         self.assertIsInstance(redirect_handler, generator._NoRedirectHandler)
         self.assertEqual(body["model"], "local-model:latest")
         self.assertFalse(body["stream"])
-        self.assertEqual(body["format"], "json")
+        self.assertEqual(body["format"], generator.OLLAMA_SCRIPT_SCHEMA)
+        self.assertEqual(body["options"]["num_ctx"], 12_288)
+        self.assertEqual(body["options"]["num_predict"], 3_072)
         self.assertEqual(len(script["sections"]), len(generator.SECTION_IDS))
+
+    def test_ollama_retries_an_invalid_structure_once(self):
+        invalid_response = {"message": {"content": '{"visual_plan": []}'}}
+        valid_response = {
+            "message": {
+                "content": json.dumps(valid_model_script(), ensure_ascii=False)
+            }
+        }
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.read.side_effect = [
+            json.dumps(invalid_response).encode("utf-8"),
+            json.dumps(valid_response).encode("utf-8"),
+        ]
+        story = {
+            "title": "New AI model announced",
+            "source": "Example News",
+            "published": "2026-12-23T00:00:00Z",
+            "link": "https://example.test/article",
+        }
+        opener = MagicMock()
+        opener.open.return_value = response
+
+        with patch.object(
+            generator.urllib.request, "build_opener", return_value=opener
+        ):
+            script = generator.generate_script(
+                story, ARTICLE, None, "qwen3:4b", backend="ollama"
+            )
+
+        self.assertEqual(len(script["sections"]), len(generator.SECTION_IDS))
+        self.assertEqual(opener.open.call_count, 2)
+        retry_body = json.loads(opener.open.call_args.args[0].data)
+        self.assertEqual(retry_body["messages"][-1]["role"], "user")
+
+    def test_ollama_retry_does_not_allow_unsupported_evidence(self):
+        invalid_script = valid_model_script()
+        invalid_script["sections"][0]["evidence_quotes"] = ["Unsupported quote."]
+        response_body = {
+            "message": {
+                "content": json.dumps(invalid_script, ensure_ascii=False)
+            }
+        }
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.read.return_value = json.dumps(response_body).encode("utf-8")
+        opener = MagicMock()
+        opener.open.return_value = response
+        story = {
+            "title": "New AI model announced",
+            "source": "Example News",
+            "published": "2026-12-23T00:00:00Z",
+            "link": "https://example.test/article",
+        }
+
+        with (
+            patch.object(
+                generator.urllib.request, "build_opener", return_value=opener
+            ),
+            self.assertRaisesRegex(ValueError, "not found in the article"),
+        ):
+            generator.generate_script(
+                story, ARTICLE, None, "qwen3:4b", backend="ollama"
+            )
+
+        self.assertEqual(opener.open.call_count, 2)
 
     def test_ollama_cli_does_not_require_openai_key(self):
         with (
