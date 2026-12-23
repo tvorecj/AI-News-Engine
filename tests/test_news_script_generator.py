@@ -187,6 +187,20 @@ class ScriptValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not found in the article"):
             generator._validate_script(script, ARTICLE)
 
+    def test_requires_source_evidence_in_every_section(self):
+        for section_id in generator.SECTION_IDS:
+            with self.subTest(section_id=section_id):
+                script = valid_model_script()
+                section = next(
+                    item for item in script["sections"] if item["id"] == section_id
+                )
+                section["evidence_quotes"] = []
+
+                with self.assertRaisesRegex(
+                    ValueError, f"Section {section_id} needs source evidence"
+                ):
+                    generator._validate_script(script, ARTICLE)
+
     def test_rejects_unlicensed_source_media_suggestions(self):
         script = valid_model_script()
         script["visual_plan"][0]["asset_type"] = "source_article_image"
@@ -370,6 +384,105 @@ class ScriptValidationTests(unittest.TestCase):
         self.assertEqual(opener.open.call_count, 2)
         retry_body = json.loads(opener.open.call_args.args[0].data)
         self.assertEqual(retry_body["messages"][-1]["role"], "user")
+
+    def test_ollama_regenerates_only_sections_missing_evidence(self):
+        original_script = valid_model_script()
+        conclusion = original_script["sections"][-1]
+        conclusion["evidence_quotes"] = []
+        regenerated_section = {
+            **conclusion,
+            "evidence_quotes": ["The article says it is available to developers."],
+        }
+        response_bodies = [
+            {"message": {"content": json.dumps(original_script, ensure_ascii=False)}},
+            {
+                "message": {
+                    "content": json.dumps(
+                        {"sections": [regenerated_section]}, ensure_ascii=False
+                    )
+                }
+            },
+        ]
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.read.side_effect = [
+            json.dumps(body).encode("utf-8") for body in response_bodies
+        ]
+        opener = MagicMock()
+        opener.open.return_value = response
+        story = {
+            "title": "New AI model announced",
+            "source": "Example News",
+            "published": "2026-12-23T00:00:00Z",
+            "link": "https://example.test/article",
+        }
+
+        with patch.object(
+            generator.urllib.request, "build_opener", return_value=opener
+        ):
+            script = generator.generate_script(
+                story, ARTICLE, None, "qwen3:4b", backend="ollama"
+            )
+
+        self.assertEqual(len(script["sections"]), len(generator.SECTION_IDS))
+        self.assertEqual(
+            script["sections"][-1]["evidence_quotes"],
+            ["The article says it is available to developers."],
+        )
+        self.assertEqual(opener.open.call_count, 2)
+        retry_body = json.loads(opener.open.call_args.args[0].data)
+        self.assertEqual(
+            retry_body["format"]["properties"]["sections"]["items"]["properties"][
+                "id"
+            ]["enum"],
+            ["conclusion"],
+        )
+        retry_task = json.loads(retry_body["messages"][-1]["content"])
+        self.assertEqual(retry_task["sections_to_regenerate"], ["conclusion"])
+        self.assertIn(ARTICLE, retry_task["source_article_text"])
+
+    def test_ollama_section_regeneration_rejects_fabricated_quotes(self):
+        invalid_script = valid_model_script()
+        invalid_script["sections"][-1]["evidence_quotes"] = []
+        regenerated_section = {
+            **invalid_script["sections"][-1],
+            "evidence_quotes": ["A fabricated statement not in the article."],
+        }
+        response_bodies = [
+            {"message": {"content": json.dumps(invalid_script, ensure_ascii=False)}},
+            {
+                "message": {
+                    "content": json.dumps(
+                        {"sections": [regenerated_section]}, ensure_ascii=False
+                    )
+                }
+            },
+        ]
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.read.side_effect = [
+            json.dumps(body).encode("utf-8") for body in response_bodies
+        ]
+        opener = MagicMock()
+        opener.open.return_value = response
+        story = {
+            "title": "New AI model announced",
+            "source": "Example News",
+            "published": "2026-12-23T00:00:00Z",
+            "link": "https://example.test/article",
+        }
+
+        with (
+            patch.object(
+                generator.urllib.request, "build_opener", return_value=opener
+            ),
+            self.assertRaisesRegex(ValueError, "not found in the article"),
+        ):
+            generator.generate_script(
+                story, ARTICLE, None, "qwen3:4b", backend="ollama"
+            )
+
+        self.assertEqual(opener.open.call_count, 2)
 
     def test_ollama_retry_does_not_allow_unsupported_evidence(self):
         invalid_script = valid_model_script()

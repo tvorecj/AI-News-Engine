@@ -305,10 +305,7 @@ def _validate_script(script, article_text):
             raise ValueError(
                 f"Section {section['id']} contains an evidence quote not found in the article"
             )
-        if not quotes and section["id"] not in {
-            "practical_implications",
-            "future_impact",
-        }:
+        if not quotes:
             raise ValueError(f"Section {section['id']} needs source evidence")
 
     visuals = script.get("visual_plan")
@@ -335,6 +332,31 @@ def _validate_script(script, article_text):
     return voiceover, words
 
 
+def _missing_evidence_section_ids(script, article_text):
+    if not isinstance(script, dict) or not isinstance(script.get("sections"), list):
+        return []
+    sections = script["sections"]
+    if (
+        len(sections) != len(SECTION_IDS)
+        or any(not isinstance(section, dict) for section in sections)
+        or [section.get("id") for section in sections] != list(SECTION_IDS)
+    ):
+        return []
+
+    missing = []
+    for section in sections:
+        quotes = section.get("evidence_quotes")
+        if not isinstance(quotes, list) or any(
+            not isinstance(quote, str) or not quote.strip() for quote in quotes
+        ):
+            return []
+        if any(quote not in article_text for quote in quotes):
+            return []
+        if not quotes:
+            missing.append(section["id"])
+    return missing
+
+
 def _generation_messages(story, article_text):
     system_message = (
         "Ти — редактор українського технологічного відео. Створи сценарій українською "
@@ -344,11 +366,12 @@ def _generation_messages(story, article_text):
         "в ньому. "
         "Кожне фактичне твердження має бути підтверджене точним коротким фрагментом "
         "статті у evidence_quotes. Цитати мають бути дослівними підрядками джерела. "
-        "Якщо джерело не підтверджує практичний наслідок або майбутній вплив, прямо "
-        "скажи українською, що матеріал не дає підстав для конкретного висновку, і "
-        "залиш evidence_quotes порожнім. Не вигадуй деталі для заповнення хронометражу. "
-        "Плануй 2–5 хвилин озвучення (260–650 слів). Візуали — лише оригінальні "
-        "AI-generated концепції; не пропонуй зображення або відео зі статті."
+        "Кожен розділ сценарію мусить містити щонайменше одну дослівну цитату. Якщо "
+        "джерело не підтверджує конкретний практичний наслідок або прогноз, не вигадуй "
+        "їх: зосередься в цьому розділі на релевантних фактах, які стаття підтверджує. "
+        "Не вигадуй деталей для заповнення хронометражу. Плануй 2–5 хвилин озвучення "
+        "(260–650 слів). Візуали — лише оригінальні AI-generated концепції; не "
+        "пропонуй зображення або відео зі статті."
     )
     user_message = {
         "task": (
@@ -372,6 +395,144 @@ def _generation_messages(story, article_text):
     return [
         {"role": "system", "content": system_message},
         {"role": "user", "content": json.dumps(user_message, ensure_ascii=False)},
+    ]
+
+
+def _section_regeneration_schema(section_ids):
+    return {
+        "type": "object",
+        "properties": {
+            "sections": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "string", "enum": section_ids},
+                        "narration": {"type": "string"},
+                        "evidence_quotes": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                        },
+                    },
+                    "required": ["id", "narration", "evidence_quotes"],
+                    "additionalProperties": False,
+                },
+                "minItems": len(section_ids),
+                "maxItems": len(section_ids),
+            }
+        },
+        "required": ["sections"],
+        "additionalProperties": False,
+    }
+
+
+def _section_regeneration_messages(story, article_text, section_ids):
+    messages = _generation_messages(story, article_text)
+    task = {
+        "task": (
+            "Згенеруй заново лише перелічені проблемні розділи. Поверни JSON-об'єкт "
+            "лише з ключем sections; кожен елемент має id, narration та "
+            "evidence_quotes. Для кожного розділу обов'язково наведи щонайменше одну "
+            "коротку дослівну непорожню цитату з source_article_text. Цитата має "
+            "точно бути підрядком статті; не вигадуй і не перефразовуй цитати. Усі "
+            "фактичні твердження мають підтверджуватися цими цитатами. Якщо конкретний "
+            "наслідок не підтверджений, використай підтверджені факти без припущень."
+        ),
+        "sections_to_regenerate": section_ids,
+        "story": {
+            "title": story["title"],
+            "source": story["source"],
+            "published": story["published"],
+            "url": story["link"],
+        },
+        "source_article_text": article_text,
+    }
+    messages[-1]["content"] = json.dumps(task, ensure_ascii=False)
+    return messages
+
+
+def _regenerate_missing_evidence(
+    story,
+    article_text,
+    model_script,
+    section_ids,
+    model,
+    backend,
+    request_url,
+    request_headers,
+):
+    messages = _section_regeneration_messages(story, article_text, section_ids)
+    if backend == "ollama":
+        request_body = {
+            "model": model,
+            "messages": messages,
+            "format": _section_regeneration_schema(section_ids),
+            "stream": False,
+            "think": False,
+            "options": {
+                "temperature": 0.2,
+                "num_ctx": 12_288,
+                "num_predict": OLLAMA_NUM_PREDICT,
+            },
+        }
+    else:
+        request_body = {
+            "model": model,
+            "messages": messages,
+            "response_format": {"type": "json_object"},
+            "temperature": 0.2,
+        }
+
+    payload = _request_model_response(
+        request_url, request_body, request_headers, backend
+    )
+    try:
+        if backend == "ollama":
+            content = payload["message"]["content"]
+        else:
+            content = payload["choices"][0]["message"]["content"]
+        regenerated = json.loads(content)
+    except (KeyError, IndexError, TypeError, json.JSONDecodeError) as error:
+        if backend == "ollama":
+            logging.warning(
+                "Ollama response diagnostics: %s",
+                _ollama_response_diagnostics(payload, OLLAMA_NUM_PREDICT),
+            )
+        raise ValueError(
+            f"{backend} returned invalid JSON for section regeneration"
+        ) from error
+
+    regenerated_sections = (
+        regenerated.get("sections") if isinstance(regenerated, dict) else None
+    )
+    if (
+        not isinstance(regenerated_sections, list)
+        or any(not isinstance(section, dict) for section in regenerated_sections)
+        or [section.get("id") for section in regenerated_sections] != section_ids
+    ):
+        raise ValueError(
+            "Section regeneration must return exactly the requested sections"
+        )
+
+    replacements = {}
+    for section in regenerated_sections:
+        narration = section.get("narration")
+        quotes = section.get("evidence_quotes")
+        if not isinstance(narration, str) or not narration.strip():
+            raise ValueError(f"Section {section['id']} needs narration")
+        if not isinstance(quotes, list) or not quotes or not all(
+            isinstance(quote, str) and quote.strip() for quote in quotes
+        ):
+            raise ValueError(f"Section {section['id']} needs source evidence")
+        if any(quote not in article_text for quote in quotes):
+            raise ValueError(
+                f"Section {section['id']} contains an evidence quote not found in the article"
+            )
+        replacements[section["id"]] = section
+
+    model_script["sections"] = [
+        replacements.get(section["id"], section)
+        for section in model_script["sections"]
     ]
 
 
@@ -478,6 +639,7 @@ def generate_script(
         payload = _request_model_response(
             request_url, request_body, request_headers, backend
         )
+        model_script = None
         try:
             if backend == "ollama":
                 content = payload["message"]["content"]
@@ -502,6 +664,22 @@ def generate_script(
                         _ollama_response_diagnostics(payload, OLLAMA_NUM_PREDICT),
                     )
                 validation_error = error
+                missing_evidence = _missing_evidence_section_ids(
+                    model_script, article_text
+                )
+                if missing_evidence and attempt + 1 < MAX_MODEL_ATTEMPTS:
+                    _regenerate_missing_evidence(
+                        story,
+                        article_text,
+                        model_script,
+                        missing_evidence,
+                        model,
+                        backend,
+                        request_url,
+                        request_headers,
+                    )
+                    voiceover, words = _validate_script(model_script, article_text)
+                    break
             else:
                 break
 
