@@ -1,4 +1,5 @@
 import http.client
+import html
 import json
 import re
 import sys
@@ -22,6 +23,118 @@ SOURCES = {
 
 MAX_AGE_HOURS = 72
 CONFIG_PATH = Path(__file__).with_name("config.json")
+
+CORE_TOPICS = (
+    "artificial intelligence",
+    "machine learning",
+    "large language model",
+    "language model",
+    "ai model",
+    "ai models",
+    "foundation model",
+    "frontier model",
+    "reasoning model",
+    "multimodal model",
+    "llm",
+    "ai agent",
+    "ai agents",
+    "generative ai",
+    "chatgpt",
+    "microsoft copilot",
+    "google gemini",
+    "anthropic claude",
+)
+TECH_TOPICS = (
+    "robotics",
+    "robot",
+    "quantum computing",
+    "quantum computer",
+    "ai chip",
+    "ai chips",
+    "processor",
+    "autonomous system",
+    "autonomous vehicle",
+    "automation",
+)
+COMPANY_NAMES = ("openai", "microsoft", "google", "anthropic")
+STRONG_INNOVATION = (
+    "breakthrough",
+    "first-of-its-kind",
+    "world first",
+    "new model",
+    "new ai",
+    "new chip",
+    "new processor",
+    "new capability",
+    "novel",
+    "discovers",
+    "discovery",
+)
+DEVELOPMENT_CUES = (
+    "launch",
+    "release",
+    "announc",
+    "debut",
+    "introduc",
+    "unveil",
+    "develop",
+    "demonstrat",
+    "achiev",
+    "discover",
+    "breakthrough",
+    "new ",
+    "first",
+    "upgrade",
+    "enable",
+)
+EXCLUSION_TOPICS = (
+    "lawsuit",
+    "sues",
+    "court",
+    "legal battle",
+    "election",
+    "politic",
+    "scandal",
+    "criminal",
+    "arrest",
+    "advertisement",
+    "sponsored",
+    "earnings",
+    "quarterly results",
+    "revenue",
+    "stock",
+    "routine update",
+    "security patch",
+    "software update",
+    "feature update",
+    "app update",
+    "new feature",
+    "adds a feature",
+)
+PRACTICAL_SIGNALS = (
+    "in production",
+    "available now",
+    "real-world",
+    "real world",
+    "deployed",
+    "industrial",
+    "medical",
+    "healthcare",
+    "solves",
+    "reduces",
+    "automates",
+    "application",
+)
+FUTURE_SIGNALS = (
+    "next-generation",
+    "next generation",
+    "scalability",
+    "future of",
+    "long-term",
+    "enables",
+    "opens the door",
+    "new capability",
+)
 
 
 def _published_date(value):
@@ -66,8 +179,10 @@ def _news_key(link):
 
 def _element_text(element, *names):
     for child in element:
-        if child.tag.rsplit("}", 1)[-1] in names and child.text:
-            return child.text.strip()
+        if child.tag.rsplit("}", 1)[-1] in names:
+            text = "".join(child.itertext()).strip()
+            if text:
+                return text
     return None
 
 
@@ -98,17 +213,68 @@ def _item_link(item):
     return None
 
 
-def _topic_score(title, topics):
-    title_words = set(re.findall(r"\w+", title.casefold()))
-    normalized_title = " ".join(re.findall(r"\w+", title.casefold()))
-    score = 0
-    for topic in topics:
-        topic_words = re.findall(r"\w+", topic.casefold())
-        if topic_words and " ".join(topic_words) in normalized_title:
-            score += 2
-        elif title_words.intersection(topic_words):
-            score += 1
-    return score
+def _normalized_text(value):
+    value = html.unescape(value or "").casefold()
+    value = re.sub(r"<[^>]*>", " ", value)
+    return " ".join(re.findall(r"\w+", value))
+
+
+def _contains_phrase(text, phrase):
+    normalized_phrase = " ".join(re.findall(r"\w+", phrase.casefold()))
+    return bool(normalized_phrase and re.search(
+        rf"(?<!\w){re.escape(normalized_phrase)}(?!\w)", text
+    ))
+
+
+def _news_score(title, description, published_date, now, topics):
+    """Return a transparent relevance/innovation score, or None for irrelevant items."""
+    text = _normalized_text(f"{title} {description}")
+    title_text = _normalized_text(title)
+    core_match = any(_contains_phrase(text, topic) for topic in CORE_TOPICS)
+    technical_match = any(_contains_phrase(text, topic) for topic in TECH_TOPICS)
+    company_match = any(_contains_phrase(text, name) for name in COMPANY_NAMES)
+    provider_model = company_match and any(
+        _contains_phrase(text, term) for term in ("model", "models")
+    )
+    configured_topics = [
+        topic for topic in topics
+        if _normalized_text(topic) not in COMPANY_NAMES
+    ]
+    configured_match = any(_contains_phrase(text, topic) for topic in configured_topics)
+    breakthrough_match = any(_contains_phrase(text, phrase) for phrase in (
+        "technology breakthrough", "technological breakthrough", "scientific breakthrough",
+        "major discovery", "new technology",
+    ))
+
+    relevance = 5 if core_match or provider_model else 4 if technical_match else 0
+    if configured_match:
+        relevance = max(relevance, 3)
+    if breakthrough_match:
+        relevance = max(relevance, 3)
+
+    strong_novelty = any(_contains_phrase(text, cue) for cue in STRONG_INNOVATION)
+    development = strong_novelty or any(cue in text for cue in DEVELOPMENT_CUES)
+    novelty = 4 if strong_novelty else 2 if development else 0
+    significance = 3 if any(
+        _contains_phrase(text, cue)
+        for cue in ("breakthrough", "major discovery", "world first", "first-of-its-kind", "record")
+    ) else 1 if _contains_phrase(text, "new") and (core_match or technical_match) else 0
+    practical = min(2, sum(_contains_phrase(text, signal) for signal in PRACTICAL_SIGNALS))
+    future = min(2, sum(_contains_phrase(text, signal) for signal in FUTURE_SIGNALS))
+    age_hours = (now - published_date).total_seconds() / 3600
+    recency = 3 if age_hours <= 24 else 2 if age_hours <= 48 else 1
+
+    excluded = any(_contains_phrase(text, term) for term in EXCLUSION_TOPICS)
+    if company_match and not (core_match or technical_match or breakthrough_match):
+        return None
+    if relevance < 3 or novelty == 0:
+        return None
+    if excluded and not (relevance >= 4 and strong_novelty and significance >= 3):
+        return None
+    if len(title_text) < 3:
+        return None
+
+    return relevance + novelty + significance + practical + future + recency
 
 
 def _load_preferences():
@@ -163,9 +329,15 @@ def fetch_news(sources=None, output_path="news.json", now=None):
                     continue
 
                 title = title.strip()
+                description = _element_text(
+                    item, "description", "summary", "content", "encoded"
+                ) or ""
+                score = _news_score(title, description, published_date, now, topics)
+                if score is None:
+                    continue
                 dated_news.append(
                     (
-                        _topic_score(title, topics),
+                        score,
                         published_date,
                         {
                             "source": source_name,

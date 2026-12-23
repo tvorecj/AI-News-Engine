@@ -26,14 +26,18 @@ class FakeResponse:
 
 
 def rss_feed(items):
-    xml_items = "".join(
-        "<item>"
-        f"<title>{title}</title>"
-        f"<link>{link}</link>"
-        f"<pubDate>{published}</pubDate>"
-        "</item>"
-        for title, link, published in items
-    )
+    xml_items = ""
+    for item in items:
+        title, link, published = item[:3]
+        description = item[3] if len(item) > 3 else ""
+        xml_items += (
+            "<item>"
+            f"<title>{title}</title>"
+            f"<link>{link}</link>"
+            f"<pubDate>{published}</pubDate>"
+            f"<description>{description}</description>"
+            "</item>"
+        )
     return f"<rss><channel>{xml_items}</channel></rss>".encode()
 
 
@@ -80,7 +84,9 @@ class FetchNewsTests(unittest.TestCase):
         responses = {
             sources["Microsoft"]: OSError("connection failed"),
             sources["OpenAI"]: FakeResponse(
-                rss_feed([("OpenAI update", "https://openai.test/story", rfc_date(NOW))])
+                rss_feed(
+                    [("OpenAI unveils a new AI model", "https://openai.test/story", rfc_date(NOW))]
+                )
             ),
         }
 
@@ -89,6 +95,10 @@ class FetchNewsTests(unittest.TestCase):
         self.assertEqual(result["status"], "partial_success")
         self.assertEqual(result["errors"], {"Microsoft": "OSError: connection failed"})
         self.assertEqual([item["source"] for item in result["news"]], ["OpenAI"])
+        self.assertEqual(set(result), {"status", "news", "errors"})
+        self.assertEqual(
+            set(result["news"][0]), {"source", "title", "link", "published"}
+        )
         self.assertEqual(json.loads(self.output_path.read_text())["errors"], result["errors"])
 
     def test_all_sources_unavailable_is_reported_in_json_and_fails_main(self):
@@ -112,10 +122,10 @@ class FetchNewsTests(unittest.TestCase):
             sources["Microsoft"]: FakeResponse(
                 rss_feed(
                     [
-                        ("At boundary", "https://news.test/boundary", rfc_date(boundary)),
-                        ("Too old", "https://news.test/old", rfc_date(old)),
-                        ("Future", "https://news.test/future", rfc_date(future)),
-                        ("Malformed link", "https://[invalid", rfc_date(NOW)),
+                        ("New AI model at boundary", "https://news.test/boundary", rfc_date(boundary)),
+                        ("New AI model too old", "https://news.test/old", rfc_date(old)),
+                        ("New AI model future", "https://news.test/future", rfc_date(future)),
+                        ("New AI model malformed link", "https://[invalid", rfc_date(NOW)),
                     ]
                 )
             )
@@ -124,7 +134,9 @@ class FetchNewsTests(unittest.TestCase):
         result = self.fetch(sources, responses)
 
         self.assertEqual(result["status"], "success")
-        self.assertEqual([item["title"] for item in result["news"]], ["At boundary"])
+        self.assertEqual(
+            [item["title"] for item in result["news"]], ["New AI model at boundary"]
+        )
         empty_result = self.fetch(
             sources,
             {sources["Microsoft"]: FakeResponse(rss_feed([]))},
@@ -139,9 +151,9 @@ class FetchNewsTests(unittest.TestCase):
             sources["Microsoft"]: FakeResponse(
                 rss_feed(
                     [
-                        ("Earlier story", "https://news.test/earlier", rfc_date(earlier)),
+                        ("New AI model earlier", "https://news.test/earlier", rfc_date(earlier)),
                         (
-                            "Duplicate story",
+                            "New AI model duplicate",
                             "https://news.test/story?utm_source=feed#section",
                             rfc_date(later),
                         ),
@@ -151,8 +163,8 @@ class FetchNewsTests(unittest.TestCase):
             sources["OpenAI"]: FakeResponse(
                 rss_feed(
                     [
-                        ("Duplicate again", "https://news.test/story", rfc_date(later)),
-                        ("Latest story", "https://news.test/latest", rfc_date(NOW)),
+                        ("New AI model duplicate again", "https://news.test/story", rfc_date(later)),
+                        ("New AI model latest", "https://news.test/latest", rfc_date(NOW)),
                     ]
                 )
             ),
@@ -163,8 +175,21 @@ class FetchNewsTests(unittest.TestCase):
         self.assertEqual(result["status"], "success")
         self.assertEqual(
             [item["title"] for item in result["news"]],
-            ["Latest story", "Duplicate story", "Earlier story"],
+            ["New AI model latest", "New AI model duplicate", "New AI model earlier"],
         )
+
+    def test_duplicate_titles_are_removed_even_when_links_differ(self):
+        sources = {"Feed": "https://feed.test/rss"}
+        items = [
+            ("New AI model launches", "https://news.test/first", rfc_date(NOW)),
+            ("New AI model launches!", "https://news.test/second", rfc_date(NOW)),
+        ]
+
+        result = self.fetch(
+            sources, {sources["Feed"]: FakeResponse(rss_feed(items))}
+        )
+
+        self.assertEqual(len(result["news"]), 1)
 
     def test_selects_three_most_relevant_items_and_deduplicates_titles_and_tracking_urls(self):
         sources = {"Feed": "https://feed.test/rss"}
@@ -174,12 +199,12 @@ class FetchNewsTests(unittest.TestCase):
                     [
                         ("General update", "https://news.test/general", rfc_date(NOW)),
                         (
-                            "Robotics breakthrough",
+                            "Researchers achieve a robotics breakthrough",
                             "https://news.test/robotics",
                             rfc_date(NOW - timedelta(hours=24)),
                         ),
                         (
-                            "Microsoft Copilot Windows Robotics launch",
+                            "Microsoft Copilot unveils a new robotics model",
                             "https://news.test/copilot?utm_source=feed",
                             rfc_date(NOW - timedelta(hours=36)),
                         ),
@@ -203,19 +228,101 @@ class FetchNewsTests(unittest.TestCase):
         self.assertEqual(
             [item["title"] for item in result["news"]],
             [
-                "Microsoft Copilot Windows Robotics launch",
-                "Windows update!",
-                "Robotics breakthrough",
+                "Researchers achieve a robotics breakthrough",
+                "Microsoft Copilot unveils a new robotics model",
             ],
         )
-        self.assertEqual(len(result["news"]), 3)
+        self.assertEqual(len(result["news"]), 2)
+
+    def test_selects_new_ai_models_and_technology_breakthroughs(self):
+        sources = {"Feed": "https://feed.test/rss"}
+        items = [
+            ("OpenAI introduces a new AI model", "https://news.test/model", rfc_date(NOW)),
+            (
+                "Researchers achieve a breakthrough in quantum computing",
+                "https://news.test/quantum",
+                rfc_date(NOW - timedelta(hours=2)),
+            ),
+            ("Google faces a lawsuit", "https://news.test/lawsuit", rfc_date(NOW)),
+        ]
+
+        result = self.fetch(
+            sources, {sources["Feed"]: FakeResponse(rss_feed(items))}
+        )
+
+        self.assertEqual(
+            [item["title"] for item in result["news"]],
+            [
+                "Researchers achieve a breakthrough in quantum computing",
+                "OpenAI introduces a new AI model",
+            ],
+        )
+
+    def test_uses_description_for_topic_and_practical_value_ranking(self):
+        sources = {"Feed": "https://feed.test/rss"}
+        items = [
+            (
+                "Researchers reveal a new platform",
+                "https://news.test/platform",
+                rfc_date(NOW),
+                "A new machine learning model is available now for medical applications.",
+            ),
+            (
+                "Researchers reveal a new platform",
+                "https://news.test/other",
+                rfc_date(NOW),
+                "The platform is available now for medical applications.",
+            ),
+        ]
+
+        result = self.fetch(
+            sources, {sources["Feed"]: FakeResponse(rss_feed(items))}
+        )
+
+        self.assertEqual(
+            [item["link"] for item in result["news"]],
+            ["https://news.test/platform"],
+        )
+
+    def test_rejects_ordinary_legal_and_political_news(self):
+        sources = {"Feed": "https://feed.test/rss"}
+        items = [
+            ("Google faces a lawsuit over contracts", "https://news.test/legal", rfc_date(NOW)),
+            ("Election campaign focuses on technology policy", "https://news.test/politics", rfc_date(NOW)),
+            ("OpenAI reports quarterly earnings", "https://news.test/earnings", rfc_date(NOW)),
+            ("Microsoft announces a new homepage", "https://news.test/company", rfc_date(NOW)),
+            ("AI is mentioned in a general news roundup", "https://news.test/mention", rfc_date(NOW)),
+        ]
+
+        result = self.fetch(
+            sources, {sources["Feed"]: FakeResponse(rss_feed(items))}
+        )
+
+        self.assertEqual(result["news"], [])
+        self.assertEqual(result["status"], "no_recent_news")
+
+    def test_returns_exactly_the_available_relevant_items_up_to_configured_limit(self):
+        sources = {"Feed": "https://feed.test/rss"}
+        for count in range(4):
+            items = [
+                (
+                    f"OpenAI unveils new AI model {index}",
+                    f"https://news.test/model-{index}",
+                    rfc_date(NOW - timedelta(minutes=index)),
+                )
+                for index in range(count)
+            ]
+            result = self.fetch(
+                sources, {sources["Feed"]: FakeResponse(rss_feed(items))}
+            )
+            self.assertEqual(len(result["news"]), count)
 
     def test_atom_feed_is_supported_and_empty_rss_is_not_a_source_error(self):
         sources = {"Atom": "https://atom.test/feed", "RSS": "https://rss.test/feed"}
         responses = {
             sources["Atom"]: FakeResponse(
                 atom_feed(
-                    [("AI news", "https://news.test/ai", NOW.isoformat().replace("+00:00", "Z"))]
+                    [("OpenAI unveils a new AI model", "https://news.test/ai", NOW.isoformat().replace("+00:00", "Z"))]
                 )
             ),
             sources["RSS"]: FakeResponse(rss_feed([])),
@@ -225,7 +332,10 @@ class FetchNewsTests(unittest.TestCase):
 
         self.assertEqual(result["status"], "success")
         self.assertEqual(result["errors"], {})
-        self.assertEqual([item["title"] for item in result["news"]], ["AI news"])
+        self.assertEqual(
+            [item["title"] for item in result["news"]],
+            ["OpenAI unveils a new AI model"],
+        )
 
 
 if __name__ == "__main__":
