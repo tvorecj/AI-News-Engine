@@ -344,9 +344,9 @@ def _request_model_response(url, request_body, headers, backend):
             opener = urllib.request.build_opener(
                 urllib.request.ProxyHandler({}), _NoRedirectHandler()
             )
-            response_context = opener.open(request, timeout=60)
+            response_context = opener.open(request, timeout=300)
         else:
-            response_context = urllib.request.urlopen(request, timeout=60)
+            response_context = urllib.request.urlopen(request, timeout=300)
         with response_context as response:
             return json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as error:
