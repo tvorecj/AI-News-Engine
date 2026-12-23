@@ -34,14 +34,14 @@ Quit Ollama from the system tray and reopen it so the setting takes effect. Conf
 Get-NetTCPConnection -LocalPort 11434 -State Listen | Select-Object LocalAddress, LocalPort
 ```
 
-Download a model explicitly, then run the generator with that already-installed model:
+For an NVIDIA RTX 3060 with 6 GB VRAM, Qwen3 4B is the recommended local model. The generator defaults to `qwen3:4b`, requests a 12,288-token context and caps generation at 3,072 tokens; actual memory use depends on the Ollama build and installed model quantization. Close other GPU-heavy applications if Ollama cannot load the model. Download the model explicitly, then run the generator:
 
 ```powershell
-ollama pull llama3.1:8b
+ollama pull qwen3:4b
 ollama list
-python .\news_script_generator.py --backend ollama --model llama3.1:8b --input news.json --output-dir scripts
+python .\news_script_generator.py --backend ollama --input news.json --output-dir scripts
 ```
 
-The generator does not download models and does not require `OPENAI_API_KEY` for Ollama. Keep port `11434` off public interfaces; do not expose it through port forwarding, a tunnel, or a reverse proxy. Article URLs and each redirect are checked against DNS, and connections are pinned to resolved public IPs to prevent access to private, local, or service networks.
+The generator does not download models and does not require `OPENAI_API_KEY` or a paid API for Ollama. Ollama receives a JSON Schema for the required six sections and visual plan; a malformed or invalid response is retried once. Both attempts use the same strict source-evidence and verbatim-quote checks. Keep port `11434` off public interfaces; do not expose it through port forwarding, a tunnel, or a reverse proxy. Article URLs and each redirect are checked against DNS, and connections are pinned to resolved public IPs to prevent access to private, local, or service networks.
 
 Each JSON file preserves the ranked order in its filename and contains the six narration sections, exact source-evidence excerpts, a combined `voiceover_text`, estimated duration, source metadata, and a scene-by-scene visual plan. The generator rejects evidence quotes not found verbatim in the article and visual plans that suggest source media. Because licensing cannot be inferred from `news.json`, it requests original AI-generated visuals only. Evidence matching helps detect unsupported output but does not prove that every paraphrase is correctly entailed; review generated scripts against their linked articles before publishing. Article pages that cannot be fetched or parsed, invalid model responses, and generation errors stop the run with an explicit error. News collection and ranking are unchanged.

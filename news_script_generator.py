@@ -19,10 +19,11 @@ from email.message import Message
 API_URL = "https://api.openai.com/v1/chat/completions"
 DEFAULT_MODEL = "gpt-4o-mini"
 OLLAMA_API_URL = "http://127.0.0.1:11434/api/chat"
-DEFAULT_OLLAMA_MODEL = "llama3.1:8b"
+DEFAULT_OLLAMA_MODEL = "qwen3:4b"
 ARTICLE_TIMEOUT = 30
 MAX_REDIRECTS = 5
 MAX_ARTICLE_CHARS = 30_000
+MAX_MODEL_ATTEMPTS = 2
 MIN_SCRIPT_WORDS = 260
 MAX_SCRIPT_WORDS = 650
 WORDS_PER_MINUTE = 130
@@ -34,6 +35,45 @@ SECTION_IDS = (
     "future_impact",
     "conclusion",
 )
+OLLAMA_SCRIPT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "sections": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string", "enum": list(SECTION_IDS)},
+                    "narration": {"type": "string"},
+                    "evidence_quotes": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                    },
+                },
+                "required": ["id", "narration", "evidence_quotes"],
+                "additionalProperties": False,
+            },
+            "minItems": len(SECTION_IDS),
+            "maxItems": len(SECTION_IDS),
+        },
+        "visual_plan": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "scene": {"type": "integer"},
+                    "description": {"type": "string"},
+                    "asset_type": {"type": "string", "const": "original_ai_generated"},
+                },
+                "required": ["scene", "description", "asset_type"],
+                "additionalProperties": False,
+            },
+            "minItems": 1,
+        },
+    },
+    "required": ["sections", "visual_plan"],
+    "additionalProperties": False,
+}
 
 
 class _ArticleTextParser(HTMLParser):
@@ -245,7 +285,9 @@ def _validate_script(script, article_text):
         raise ValueError("The model response must contain a sections array")
 
     sections = script["sections"]
-    if [section.get("id") for section in sections if isinstance(section, dict)] != list(SECTION_IDS):
+    if len(sections) != len(SECTION_IDS) or any(
+        not isinstance(section, dict) for section in sections
+    ) or [section.get("id") for section in sections] != list(SECTION_IDS):
         raise ValueError("The script must contain each required section in order")
 
     for section in sections:
@@ -385,25 +427,46 @@ def generate_script(
         request_body = {
             "model": model,
             "messages": _generation_messages(story, article_text),
-            "format": "json",
+            "format": OLLAMA_SCRIPT_SCHEMA,
             "stream": False,
-            "options": {"temperature": 0.2},
+            "options": {
+                "temperature": 0.2,
+                "num_ctx": 12_288,
+                "num_predict": 3_072,
+            },
         }
         request_headers = {"Content-Type": "application/json"}
-    payload = _request_model_response(
-        request_url, request_body, request_headers, backend
-    )
 
-    try:
-        if backend == "ollama":
-            content = payload["message"]["content"]
+    messages = request_body["messages"]
+    for attempt in range(MAX_MODEL_ATTEMPTS):
+        payload = _request_model_response(
+            request_url, request_body, request_headers, backend
+        )
+        try:
+            if backend == "ollama":
+                content = payload["message"]["content"]
+            else:
+                content = payload["choices"][0]["message"]["content"]
+            model_script = json.loads(content)
+        except (KeyError, IndexError, TypeError, json.JSONDecodeError) as error:
+            validation_error = ValueError(f"{backend} returned invalid JSON")
+            validation_error.__cause__ = error
         else:
-            content = payload["choices"][0]["message"]["content"]
-        model_script = json.loads(content)
-    except (KeyError, IndexError, TypeError, json.JSONDecodeError) as error:
-        raise ValueError(f"{backend} returned invalid JSON") from error
+            try:
+                voiceover, words = _validate_script(model_script, article_text)
+            except ValueError as error:
+                validation_error = error
+            else:
+                break
 
-    voiceover, words = _validate_script(model_script, article_text)
+        if attempt + 1 == MAX_MODEL_ATTEMPTS:
+            raise validation_error
+        messages[-1]["content"] += (
+            "\n\nThe previous response was invalid. Return a complete corrected "
+            "JSON object matching the required structure. Preserve exact source "
+            "quotes and do not add unsupported facts."
+        )
+
     duration = round(words / WORDS_PER_MINUTE * 60)
     if not 120 <= duration <= 300:
         raise ValueError(f"Estimated voiceover duration is outside 2–5 minutes: {duration}s")
