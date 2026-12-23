@@ -484,6 +484,48 @@ class ScriptValidationTests(unittest.TestCase):
 
         self.assertEqual(opener.open.call_count, 2)
 
+    def test_ollama_section_regeneration_rejects_missing_evidence_again(self):
+        invalid_script = valid_model_script()
+        invalid_script["sections"][-1]["evidence_quotes"] = []
+        regenerated_section = invalid_script["sections"][-1]
+        response_bodies = [
+            {"message": {"content": json.dumps(invalid_script, ensure_ascii=False)}},
+            {
+                "message": {
+                    "content": json.dumps(
+                        {"sections": [regenerated_section]}, ensure_ascii=False
+                    )
+                }
+            },
+        ]
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.read.side_effect = [
+            json.dumps(body).encode("utf-8") for body in response_bodies
+        ]
+        opener = MagicMock()
+        opener.open.return_value = response
+        story = {
+            "title": "New AI model announced",
+            "source": "Example News",
+            "published": "2026-12-23T00:00:00Z",
+            "link": "https://example.test/article",
+        }
+
+        with (
+            patch.object(
+                generator.urllib.request, "build_opener", return_value=opener
+            ),
+            self.assertRaisesRegex(
+                ValueError, "Section conclusion needs source evidence"
+            ),
+        ):
+            generator.generate_script(
+                story, ARTICLE, None, "qwen3:4b", backend="ollama"
+            )
+
+        self.assertEqual(opener.open.call_count, 2)
+
     def test_ollama_retry_does_not_allow_unsupported_evidence(self):
         invalid_script = valid_model_script()
         invalid_script["sections"][0]["evidence_quotes"] = ["Unsupported quote."]
