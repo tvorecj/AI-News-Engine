@@ -10,9 +10,12 @@ import ai_script_engine as engine
 ARTICLE = "У статті описано нову технологію без числових показників."
 ARTICLE_EN = "Researchers reported a new change in mathematical research."
 STORY = {
-    "source": "Example News",
-    "title": "Нова технологія",
-    "link": "https://example.test/article",
+    "source": "OpenAI",
+    "title": (
+        "OpenAI launches a new AI tool that helps people translate speech "
+        "in everyday life"
+    ),
+    "link": "https://openai.com/news/example",
 }
 
 
@@ -101,6 +104,77 @@ class CompletionAssessmentTests(unittest.TestCase):
 
 
 class ScriptGenerationTests(unittest.TestCase):
+    def test_editorial_filter_limits_generation_and_preserves_input(self):
+        interesting_stories = [
+            {
+                **STORY,
+                "title": f"{STORY['title']} {index}",
+                "link": f"https://openai.com/news/{index}",
+            }
+            for index in range(4)
+        ]
+        uninteresting_story = {
+            **STORY,
+            "title": "OpenAI reports quarterly profits as its IPO valuation rises",
+            "link": "https://openai.com/news/earnings",
+        }
+        stories = [interesting_stories[0], uninteresting_story, *interesting_stories[1:]]
+        document = {"status": "success", "news": stories, "errors": {}}
+        script = valid_script()
+        review = engine.assess_script(
+            script, ARTICLE, engine.recommend_script_format(ARTICLE)
+        )
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            input_path = root / "news.json"
+            output_dir = root / "scripts"
+            original_bytes = json.dumps(document, ensure_ascii=False).encode("utf-8")
+            input_path.write_bytes(original_bytes)
+            with (
+                patch.object(engine, "fetch_article_text", return_value=ARTICLE) as fetch,
+                patch.object(
+                    engine, "generate_script", return_value=(script, review)
+                ) as generate,
+            ):
+                generated, errors = engine.generate_scripts(input_path, output_dir)
+
+            self.assertEqual(errors, [])
+            self.assertEqual(len(generated), 3)
+            self.assertEqual(
+                [call.args[0] for call in fetch.call_args_list],
+                [story["link"] for story in interesting_stories[:3]],
+            )
+            self.assertEqual(generate.call_count, 3)
+            self.assertEqual(input_path.read_bytes(), original_bytes)
+
+    def test_no_editorially_selected_stories_skip_generation_without_error(self):
+        story = {
+            **STORY,
+            "title": "OpenAI reports quarterly profits as its IPO valuation rises",
+        }
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            input_path = root / "news.json"
+            output_dir = root / "scripts"
+            input_path.write_text(
+                json.dumps({"status": "success", "news": [story]}),
+                encoding="utf-8",
+            )
+            with (
+                patch.object(engine, "fetch_article_text") as fetch,
+                patch.object(engine, "generate_script") as generate,
+                patch("ai_script_engine.urllib.request.urlopen") as ollama,
+            ):
+                self.assertEqual(
+                    engine.generate_scripts(input_path, output_dir), ([], [])
+                )
+
+            fetch.assert_not_called()
+            generate.assert_not_called()
+            ollama.assert_not_called()
+            self.assertFalse(output_dir.exists())
+
     def test_sends_full_article_to_local_qwen_and_checks_word_count(self):
         script = valid_script()
         with patch(

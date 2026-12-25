@@ -7,6 +7,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from news_editor import filter_news_document
 from news_script_generator import fetch_article_text
 
 
@@ -468,11 +469,12 @@ def generate_scripts(
     news_data = json.loads(input_file.read_text(encoding="utf-8"))
     if not isinstance(news_data, dict) or news_data.get("status") != "success":
         raise ValueError("news.json must have status='success'.")
-    stories = news_data.get("news")
-    if not isinstance(stories, list):
+    if not isinstance(news_data.get("news"), list):
         raise ValueError("news.json must contain a news array.")
+    editorial_document = filter_news_document(news_data)
+    stories = editorial_document["news"]
     if not stories:
-        raise ValueError("news.json contains no stories to generate.")
+        return [], []
 
     output_path.mkdir(parents=True, exist_ok=True)
     generated = []

@@ -20,6 +20,18 @@ PUBLIC_DNS_RESULT = [
 ]
 
 
+def eligible_story(index=1):
+    return {
+        "title": (
+            "OpenAI launches a new AI tool that helps people translate speech "
+            f"in everyday life {index}"
+        ),
+        "source": "OpenAI",
+        "published": "2026-12-23T00:00:00Z",
+        "link": f"https://openai.com/news/{index}",
+    }
+
+
 def valid_model_script():
     sections = [
         {
@@ -1922,13 +1934,73 @@ class ScriptValidationTests(unittest.TestCase):
 
 
 class GenerateScriptsTests(unittest.TestCase):
-    def test_generates_json_files_in_ranked_story_order(self):
-        story = {
-            "title": "New AI model announced",
-            "source": "Example News",
-            "published": "2026-12-23T00:00:00Z",
-            "link": "https://example.test/article",
+    def test_editorial_filter_limits_generation_and_preserves_input(self):
+        interesting_stories = [eligible_story(index) for index in range(1, 5)]
+        uninteresting_story = {
+            **eligible_story(5),
+            "title": "OpenAI reports quarterly profits as its IPO valuation rises",
         }
+        stories = [interesting_stories[0], uninteresting_story, *interesting_stories[1:]]
+        document = {"status": "success", "news": stories, "errors": {}}
+        with tempfile.TemporaryDirectory() as temp_dir:
+            input_path = Path(temp_dir) / "news.json"
+            output_dir = Path(temp_dir) / "scripts"
+            original_bytes = json.dumps(document, ensure_ascii=False).encode("utf-8")
+            input_path.write_bytes(original_bytes)
+            with (
+                patch.object(generator, "fetch_article_text", return_value=ARTICLE) as fetch,
+                patch.object(
+                    generator,
+                    "generate_script_staged",
+                    return_value={"language": "uk"},
+                ) as staged,
+            ):
+                paths = generator.generate_scripts(
+                    input_path,
+                    output_dir,
+                    model="qwen3:4b",
+                    backend="ollama",
+                )
+
+            self.assertEqual(len(paths), 3)
+            self.assertEqual(
+                [call.args[0] for call in fetch.call_args_list],
+                [story["link"] for story in interesting_stories[:3]],
+            )
+            self.assertEqual(staged.call_count, 3)
+            self.assertEqual(input_path.read_bytes(), original_bytes)
+
+    def test_no_editorially_selected_stories_skip_generation_without_error(self):
+        story = {
+            **eligible_story(),
+            "title": "OpenAI reports quarterly profits as its IPO valuation rises",
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            input_path = Path(temp_dir) / "news.json"
+            output_dir = Path(temp_dir) / "scripts"
+            input_path.write_text(
+                json.dumps({"status": "success", "news": [story]}),
+                encoding="utf-8",
+            )
+            with (
+                patch.object(generator, "fetch_article_text") as fetch,
+                patch.object(generator, "generate_script_staged") as staged,
+                patch.object(generator, "generate_script") as legacy,
+            ):
+                self.assertEqual(
+                    generator.generate_scripts(
+                        input_path, output_dir, model="qwen3:4b", backend="ollama"
+                    ),
+                    [],
+                )
+
+            fetch.assert_not_called()
+            staged.assert_not_called()
+            legacy.assert_not_called()
+            self.assertFalse(output_dir.exists())
+
+    def test_generates_json_files_in_ranked_story_order(self):
+        story = eligible_story()
         with tempfile.TemporaryDirectory() as temp_dir:
             input_path = Path(temp_dir) / "news.json"
             output_dir = Path(temp_dir) / "scripts"
@@ -1942,7 +2014,9 @@ class GenerateScriptsTests(unittest.TestCase):
             ):
                 paths = generator.generate_scripts(input_path, output_dir, "test-key")
 
-            self.assertEqual(paths[0].name, "01-new-ai-model-announced.json")
+            self.assertEqual(
+                paths[0].name, f"01-{generator._slug(story['title'])}.json"
+            )
             self.assertEqual(json.loads(paths[0].read_text(encoding="utf-8")), {"language": "uk"})
 
     def test_staged_pipeline_runs_steps_in_order_and_preserves_output_shape(self):
@@ -2149,12 +2223,7 @@ class GenerateScriptsTests(unittest.TestCase):
                 generator.generate_script_staged(story, ARTICLE)
 
     def test_ollama_defaults_to_staged_and_fetches_article_once(self):
-        story = {
-            "title": "New AI model announced",
-            "source": "Example News",
-            "published": "2026-12-23T00:00:00Z",
-            "link": "https://example.test/article",
-        }
+        story = eligible_story()
         with tempfile.TemporaryDirectory() as temp_dir:
             input_path = Path(temp_dir) / "news.json"
             input_path.write_text(
@@ -2184,12 +2253,7 @@ class GenerateScriptsTests(unittest.TestCase):
         legacy.assert_not_called()
 
     def test_legacy_generation_mode_remains_available_for_ollama(self):
-        story = {
-            "title": "New AI model announced",
-            "source": "Example News",
-            "published": "2026-12-23T00:00:00Z",
-            "link": "https://example.test/article",
-        }
+        story = eligible_story()
         with tempfile.TemporaryDirectory() as temp_dir:
             input_path = Path(temp_dir) / "news.json"
             input_path.write_text(

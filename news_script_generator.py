@@ -7,7 +7,6 @@ import ipaddress
 import json
 import logging
 import os
-from pathlib import Path
 import re
 import socket
 import ssl
@@ -17,6 +16,9 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from email.message import Message
+from pathlib import Path
+
+from news_editor import filter_news_document
 
 
 API_URL = "https://api.openai.com/v1/chat/completions"
@@ -2565,9 +2567,12 @@ def generate_scripts(
 
     with Path(input_path).open(encoding="utf-8") as file:
         news_data = json.load(file)
-    stories = news_data.get("news") if isinstance(news_data, dict) else None
-    if not isinstance(stories, list):
+    if not isinstance(news_data, dict) or not isinstance(news_data.get("news"), list):
         raise ValueError("news.json must contain a news array")
+    editorial_document = filter_news_document(news_data)
+    stories = editorial_document["news"]
+    if not stories:
+        return []
 
     generated = []
     for index, story in enumerate(stories, start=1):
