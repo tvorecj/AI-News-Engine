@@ -17,6 +17,7 @@ SOURCES = {
     "OpenAI": "https://openai.com/news/rss.xml",
     "Google AI": "https://blog.google/innovation-and-ai/technology/ai/rss/",
     "NVIDIA": "https://blogs.nvidia.com/feed/",
+    "Meta": "https://about.fb.com/news/category/technologies/meta/feed/",
 }
 
 MAX_AGE_HOURS = 72
