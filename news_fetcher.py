@@ -15,10 +15,9 @@ from pathlib import Path
 SOURCES = {
     "Microsoft": "https://blogs.microsoft.com/feed/",
     "OpenAI": "https://openai.com/news/rss.xml",
-    "Google AI": "https://blog.google/technology/ai/rss/",
-    "Ars Technica": "https://feeds.arstechnica.com/arstechnica/technology-lab",
-    "TechCrunch": "https://techcrunch.com/feed/",
-    "The Verge": "https://www.theverge.com/rss/index.xml",
+    "Google AI": "https://blog.google/innovation-and-ai/technology/ai/rss/",
+    "NVIDIA": "https://blogs.nvidia.com/feed/",
+    "Meta": "https://about.fb.com/news/category/technologies/meta/feed/",
 }
 
 MAX_AGE_HOURS = 72

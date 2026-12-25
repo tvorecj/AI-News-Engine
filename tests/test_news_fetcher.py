@@ -57,6 +57,19 @@ def rfc_date(value):
     return value.strftime("%a, %d %b %Y %H:%M:%S +0000")
 
 
+class DefaultSourcesTests(unittest.TestCase):
+    def test_default_sources_are_verified_official_feeds(self):
+        self.assertEqual(
+            news_fetcher.SOURCES,
+            {
+                "Microsoft": "https://blogs.microsoft.com/feed/",
+                "OpenAI": "https://openai.com/news/rss.xml",
+                "Google AI": "https://blog.google/innovation-and-ai/technology/ai/rss/",
+                "NVIDIA": "https://blogs.nvidia.com/feed/",
+            },
+        )
+
+
 class FetchNewsTests(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
