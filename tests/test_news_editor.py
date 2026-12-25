@@ -31,10 +31,110 @@ class NewsEditorTests(unittest.TestCase):
 
     def test_rejects_narrow_corporate_and_financial_news(self):
         candidate = story(
-            "OpenAI reports quarterly revenue and announces leadership changes"
+            "OpenAI reports quarterly profits as its IPO valuation rises"
         )
 
         self.assertEqual(select_top_news([candidate]), [])
+        self.assertGreater(score_news_item(candidate).narrow_topic_penalty, 0)
+
+    def test_financial_metrics_do_not_gain_significance_from_large_amounts(self):
+        candidate = story(
+            "OpenAI reports $5 billion quarterly profit and $20 billion revenue"
+        )
+
+        self.assertEqual(select_top_news([candidate]), [])
+        self.assertGreater(score_news_item(candidate).narrow_topic_penalty, 0)
+
+    def test_usage_counts_do_not_automatically_qualify_a_technology_story(self):
+        with_counts = story("A new AI app reaches 10 million users and 2 million downloads")
+        with_different_counts = story("A new AI app reaches 10 users and 2 downloads")
+
+        self.assertEqual(select_top_news([with_counts]), [])
+        self.assertEqual(select_top_news([with_different_counts]), [])
+        self.assertEqual(
+            score_news_item(with_counts),
+            score_news_item(with_different_counts),
+        )
+
+    def test_technology_performance_metric_with_improvement_is_practical(self):
+        with_measurement = story(
+            "A new AI chip improves processing speed by 40 percent"
+        )
+        without_measurement = story("A new AI chip improves processing speed")
+
+        self.assertEqual(select_top_news([with_measurement]), [with_measurement])
+        self.assertEqual(
+            score_news_item(with_measurement),
+            score_news_item(without_measurement),
+        )
+        self.assertGreater(score_news_item(with_measurement).practical_value, 0)
+
+    def test_keeps_practical_technology_news_with_financial_context(self):
+        candidate = story(
+            "OpenAI secures funding for a new AI tool that helps millions of patients"
+        )
+
+        self.assertEqual(select_top_news([candidate]), [candidate])
+        self.assertEqual(score_news_item(candidate).narrow_topic_penalty, 0)
+
+    def test_funding_with_technology_performance_breakthrough_is_kept(self):
+        candidate = story(
+            "OpenAI raises funding for a new AI model that doubles processing speed"
+        )
+
+        self.assertEqual(select_top_news([candidate]), [candidate])
+        self.assertEqual(score_news_item(candidate).narrow_topic_penalty, 0)
+
+    def test_selects_ukrainian_technology_headlines(self):
+        candidate = story(
+            "Новий акумулятор для електромобіля заряджається швидше "
+            "та допомагає водіям долати більші відстані"
+        )
+
+        self.assertEqual(select_top_news([candidate]), [candidate])
+        self.assertIn(
+            "електромобілі та акумулятори",
+            score_news_item(candidate).matched_topics,
+        )
+
+    def test_selects_english_cybersecurity_headlines(self):
+        candidate = story(
+            "A new cybersecurity app blocks phishing attacks for millions of people"
+        )
+
+        self.assertEqual(select_top_news([candidate]), [candidate])
+        self.assertIn("кібербезпека", score_news_item(candidate).matched_topics)
+
+    def test_selects_smartphone_news_with_practical_value(self):
+        candidate = story(
+            "Нове оновлення смартфона допомагає людям виявляти шахрайські дзвінки"
+        )
+
+        self.assertEqual(select_top_news([candidate]), [candidate])
+        self.assertIn(
+            "смартфони та застосунки",
+            score_news_item(candidate).matched_topics,
+        )
+
+    def test_recognizes_quantum_and_scientific_discovery_topics(self):
+        candidate = story(
+            "Researchers unveil a new quantum sensor for medical diagnosis"
+        )
+
+        topics = score_news_item(candidate).matched_topics
+
+        self.assertIn("квантові технології", topics)
+        self.assertIn("медицина", topics)
+        self.assertIn("наукові відкриття", topics)
+
+    def test_editorial_score_threshold_includes_eight_and_rejects_below(self):
+        threshold_story = story("AI for everyone")
+        below_threshold_story = story("AI")
+
+        self.assertEqual(score_news_item(threshold_story).total, 8)
+        self.assertEqual(score_news_item(below_threshold_story).total, 6)
+        self.assertEqual(select_top_news([threshold_story]), [threshold_story])
+        self.assertEqual(select_top_news([below_threshold_story]), [])
 
     def test_equal_scores_keep_original_input_order(self):
         first = story(

@@ -21,6 +21,8 @@ PRIORITY_TOPICS = {
         "artificial intelligence",
         "machine learning",
         "generative ai",
+        "large language model",
+        "language model",
         "ші",
         "штучн* інтелект",
         "нейромереж*",
@@ -28,19 +30,56 @@ PRIORITY_TOPICS = {
         "gpt",
         "ai",
     ),
+    "смартфони та застосунки": (
+        "app",
+        "application",
+        "mobile phone",
+        "smartphone",
+        "smart phone",
+        "смартфон*",
+        "мобільн* телефон*",
+        "застосунк*",
+        "додат*",
+    ),
+    "кібербезпека": (
+        "cybersecurity",
+        "cyber security",
+        "cyberattack",
+        "data breach",
+        "malware",
+        "phishing",
+        "ransomware",
+        "кібербезпек*",
+        "кібератак*",
+        "виток* даних",
+        "шкідлив* програм*",
+        "фішинг*",
+    ),
+    "електромобілі та акумулятори": (
+        "battery",
+        "batteries",
+        "electric car",
+        "electric vehicle",
+        "ev",
+        "акумулятор*",
+        "батар*",
+        "електромобіл*",
+        "електричн* автомобіл*",
+    ),
     "корисні технології": (
         "assistive",
-        "battery",
         "device",
         "translation",
         "accessibility",
-        "акумулятор*",
-        "батар*",
         "доступн*",
         "переклад*",
         "пристр*",
     ),
     "робототехніка": ("robot*", "робот*"),
+    "квантові технології": (
+        "quantum",
+        "квантов*",
+    ),
     "медицина": (
         "healthcare",
         "medical",
@@ -65,7 +104,7 @@ PRIORITY_TOPICS = {
     "наукові відкриття": (
         "discovery",
         "discover*",
-        "research",
+        "research*",
         "scientific",
         "дослідж*",
         "відкрит*",
@@ -78,28 +117,82 @@ WIDE_AUDIENCE_TERMS = (
     "everyone",
     "for people",
     "for the public",
-    "millions",
     "consumer",
+    "wide adoption",
+    "доступн* для всіх",
     "для всіх",
     "люд*",
     "щоденн*",
-    "мільйон*",
 )
 
 PRACTICAL_VALUE_TERMS = (
     "assist",
-    "helps",
+    "help*",
     "improve",
+    "protect",
     "reduce",
     "save time",
     "treat",
+    "block*",
+    "detect*",
+    "enable*",
     "diagnos*",
+    "заряджа*",
+    "захищ*",
     "допомага*",
     "допомож*",
+    "виявля*",
+    "блоку*",
+    "покращ*",
+    "прискор*",
     "зменш*",
     "лікув*",
     "заощад*",
     "діагност*",
+)
+
+TECHNOLOGY_METRIC_TERMS = (
+    "accuracy",
+    "battery life",
+    "efficiency",
+    "performance",
+    "processing time",
+    "range",
+    "speed",
+    "throughput",
+    "час автономн*",
+    "дальн* ходу",
+    "ефективн*",
+    "продуктивн*",
+    "пропускн* здатн*",
+    "ресурс робот*",
+    "точніст*",
+    "триваліст* робот*",
+    "швидкоді*",
+    "швидкіст*",
+)
+
+TECHNOLOGY_GAIN_TERMS = (
+    "faster",
+    "higher",
+    "improv*",
+    "increase*",
+    "longer",
+    "reduce*",
+    "shorter",
+    "double*",
+    "triple*",
+    "twice",
+    "більш* точн*",
+    "вдвічі",
+    "довш*",
+    "збільш*",
+    "підвищ*",
+    "покращ*",
+    "прискор*",
+    "скороч*",
+    "точніш*",
+    "швидш*",
 )
 
 NOVELTY_TERMS = (
@@ -107,10 +200,14 @@ NOVELTY_TERMS = (
     "develop*",
     "discovered",
     "first",
+    "introduc*",
     "launch*",
     "new",
     "novel",
+    "unprecedented",
     "unveil*",
+    "оновлен*",
+    "розроб*",
     "вперше",
     "нов*",
     "прорив*",
@@ -121,24 +218,27 @@ NOVELTY_TERMS = (
 
 BROAD_IMPACT_TERMS = (
     "global",
-    "millions",
     "worldwide",
-    "patients",
     "everyday",
     "public",
+    "patients",
+    "широк* використан*",
     "люд*",
     "пацієнт*",
-    "мільйон*",
     "світ*",
 )
 
 VIDEO_POTENTIAL_TERMS = (
     "astronaut*",
+    "car crash",
+    "electric car",
     "microscope",
     "robot*",
     "rocket*",
     "satellite*",
     "spacecraft",
+    "смартфон*",
+    "електромобіл*",
     "surgery",
     "telescope",
     "робот*",
@@ -152,20 +252,52 @@ NARROW_BUSINESS_TERMS = (
     "board",
     "ceo",
     "earnings",
+    "annual report",
+    "annual results",
     "funding",
     "financial",
     "finance",
+    "financial results",
+    "fundraising",
+    "funding round",
+    "initial public offering",
+    "ipo",
+    "investor*",
+    "investment round",
+    "market cap",
+    "market capitalization",
     "merger",
+    "net income",
     "partnership",
     "quarterly",
-    "revenue",
+    "quarterly report",
+    "quarterly results",
+    "revenue*",
+    "profit*",
+    "seed round",
+    "series a",
+    "series b",
+    "share price",
     "shares",
     "stock",
+    "valuation",
+    "venture capital",
+    "вартість компанії",
+    "фінансов* звіт*",
+    "інвестиці* раунд*",
+    "інвестор*",
+    "оцінк* вартост*",
+    "прибут*",
+    "первинн* публічн* розміщенн*",
+    "раунд фінансуванн*",
+    "ринков* капіталізаці*",
     "керівництв*",
     "партнерств*",
     "фінанс* послуг*",
     "фінансов*",
     "акці*",
+    "звітн* квартал*",
+    "звітн* річн*",
     "виручк*",
 )
 
@@ -206,11 +338,13 @@ class EditorialScore:
 
 def _matches(text: str, terms: Iterable[str]) -> bool:
     for term in terms:
-        if term.endswith("*"):
-            if term[:-1] in text:
-                return True
-            continue
-        pattern = r"(?<!\w)" + re.escape(term).replace(r"\ ", r"\s+") + r"(?!\w)"
+        pattern = (
+            r"(?<!\w)"
+            + re.escape(term)
+            .replace(r"\ ", r"\s+")
+            .replace(r"\*", r"\w*")
+            + r"(?!\w)"
+        )
         if re.search(pattern, text):
             return True
     return False
@@ -263,14 +397,18 @@ def score_news_item(story: Mapping[str, object]) -> EditorialScore:
     )
 
     wide_audience = _matches(text, WIDE_AUDIENCE_TERMS)
-    practical = _matches(text, PRACTICAL_VALUE_TERMS)
+    technology_gain = (
+        _matches(text, TECHNOLOGY_METRIC_TERMS)
+        and _matches(text, TECHNOLOGY_GAIN_TERMS)
+    )
+    practical = _matches(text, PRACTICAL_VALUE_TERMS) or technology_gain
     novelty = _matches(text, NOVELTY_TERMS)
     broad_impact = _matches(text, BROAD_IMPACT_TERMS)
     video = _matches(text, VIDEO_POTENTIAL_TERMS)
     narrow = _matches(
         text, NARROW_BUSINESS_TERMS + NARROW_TECHNICAL_TERMS
     )
-    broad_significance = broad_impact or (practical and novelty)
+    broad_significance = bool(matched_topics) and practical and novelty
 
     return EditorialScore(
         broad_audience_interest=(2 if matched_topics else 0) + (2 if wide_audience else 0),
@@ -301,8 +439,14 @@ def select_top_news(
         if not isinstance(story, Mapping) or not is_official_primary_source(story):
             continue
         score = score_news_item(story)
+        has_editorial_signal = (
+            score.practical_value > 0
+            or score.impact_scope > 1
+            or score.broad_audience_interest > 2
+        )
         if (
             score.matched_topics
+            and has_editorial_signal
             and score.total >= MINIMUM_EDITORIAL_SCORE
         ):
             ranked.append((-score.total, index, story))
