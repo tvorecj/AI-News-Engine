@@ -66,6 +66,17 @@ class DefaultSourcesTests(unittest.TestCase):
                 "OpenAI": "https://openai.com/news/rss.xml",
                 "Google AI": "https://blog.google/innovation-and-ai/technology/ai/rss/",
                 "NVIDIA": "https://blogs.nvidia.com/feed/",
+                                "Meta": "https://about.fb.com/news/category/technologies/meta/feed/",
+                "Samsung": "https://news.samsung.com/global/feed",
+                "Mistral AI": "https://mistral.ai/news/rss",
+                "Amazon AWS": "https://aws.amazon.com/blogs/machine-learning/feed/",
+                "Apple": "https://www.apple.com/newsroom/rss-feed.rss",
+                "IBM": "https://newsroom.ibm.com/press-releases-artificial-intelligence?pagetemplate=rss",
+                "Ollama": "https://ollama.com/blog/rss.xml",
+                "Hugging Face": "https://huggingface.co/blog/feed.xml",
+                "ComfyUI": "https://blog.comfy.org/feed.xml",
+                "GitHub Copilot": "https://github.blog/ai-and-ml/github-copilot/feed/",
+                "GitHub Changelog": "https://github.blog/changelog/feed/",
             },
         )
 
