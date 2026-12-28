@@ -18,6 +18,7 @@ SOURCES = {
     "Google AI": "https://blog.google/innovation-and-ai/technology/ai/rss/",
     "NVIDIA": "https://blogs.nvidia.com/feed/",
     "Meta": "https://about.fb.com/news/category/technologies/meta/feed/",
+    "Samsung": "https://news.samsung.com/global/feed",
 }
 
 MAX_AGE_HOURS = 72
