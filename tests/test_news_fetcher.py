@@ -1,3 +1,5 @@
+import threading
+import time
 import json
 import tempfile
 import unittest
@@ -14,6 +16,7 @@ NOW = datetime(2026, 12, 21, 7, 0, tzinfo=timezone.utc)
 class FakeResponse:
     def __init__(self, content):
         self.content = content
+        self.status = 200
 
     def __enter__(self):
         return self
@@ -66,7 +69,7 @@ class DefaultSourcesTests(unittest.TestCase):
                 "OpenAI": "https://openai.com/news/rss.xml",
                 "Google AI": "https://blog.google/innovation-and-ai/technology/ai/rss/",
                 "NVIDIA": "https://blogs.nvidia.com/feed/",
-                                "Meta": "https://about.fb.com/news/category/technologies/meta/feed/",
+                "Meta": "https://about.fb.com/news/category/technologies/meta/feed/",
                 "Samsung": "https://news.samsung.com/global/feed",
                 "Mistral AI": "https://mistral.ai/news/rss",
                 "Amazon AWS": "https://aws.amazon.com/blogs/machine-learning/feed/",
@@ -77,6 +80,13 @@ class DefaultSourcesTests(unittest.TestCase):
                 "ComfyUI": "https://blog.comfy.org/feed.xml",
                 "GitHub Copilot": "https://github.blog/ai-and-ml/github-copilot/feed/",
                 "GitHub Changelog": "https://github.blog/changelog/feed/",
+                "Google Research": "https://research.google/blog/rss/",
+                "Salesforce": "https://www.salesforce.com/news/feed/",
+                "Databricks": "https://www.databricks.com/feed",
+                "ElevenLabs": "https://elevenlabs.io/blog/rss.xml",
+                "Anthropic": "https://www.anthropic.com/api/feed/q4",
+                "Adobe Developer": "https://blog.developer.adobe.com/rss.xml",
+                "Qualcomm": "https://www.qualcomm.com/rss/releases/rss.xml",
             },
         )
 
@@ -360,6 +370,141 @@ class FetchNewsTests(unittest.TestCase):
             [item["title"] for item in result["news"]],
             ["OpenAI unveils a new AI model"],
         )
+
+    def test_json_feed_is_supported_and_emits_the_standard_news_shape(self):
+        source = "https://json.test/feed.json"
+        feed = {
+            "version": "https://jsonfeed.org/version/1.1",
+            "title": "Technology feed",
+            "items": [
+                {
+                    "title": "OpenAI unveils a new AI model",
+                    "url": "https://news.test/openai-model",
+                    "date_published": NOW.isoformat(),
+                    "summary": "A new AI model is available now.",
+                },
+                {
+                    "title": "Researchers achieve a breakthrough in quantum computing",
+                    "external_url": "https://news.test/quantum",
+                    "date_modified": NOW.isoformat(),
+                    "content_text": "Researchers announce a breakthrough.",
+                },
+            ],
+        }
+
+        result = self.fetch(
+            {"JSON Feed": source},
+            {source: FakeResponse(json.dumps(feed).encode("utf-8"))},
+        )
+
+        self.assertEqual(result["status"], "success")
+        self.assertEqual(result["errors"], {})
+        self.assertEqual(
+            [item["link"] for item in result["news"]],
+            ["https://news.test/openai-model", "https://news.test/quantum"],
+        )
+        self.assertEqual(
+            set(result["news"][0]), {"source", "title", "link", "published"}
+        )
+        self.assertEqual(
+            json.loads(self.output_path.read_text(encoding="utf-8")),
+            result,
+        )
+
+    def fetch_json_feed(self, items):
+        source = "https://json.test/feed.json"
+        feed = {
+            "version": "https://jsonfeed.org/version/1.1",
+            "items": items,
+        }
+        return self.fetch(
+            {"JSON Feed": source},
+            {source: FakeResponse(json.dumps(feed).encode("utf-8"))},
+        )
+
+    def test_skips_json_feed_items_with_invalid_title_url_or_date(self):
+        valid_item = {
+            "title": "OpenAI unveils a new AI model",
+            "url": "https://news.test/openai-model",
+            "date_published": NOW.isoformat(),
+        }
+        invalid_items = [
+            {**valid_item, "title": 42},
+            {**valid_item, "url": 42},
+            {**valid_item, "url": "javascript:alert(1)"},
+            {**valid_item, "date_published": "not-a-date"},
+        ]
+
+        result = self.fetch_json_feed(invalid_items)
+
+        self.assertEqual(result["status"], "no_recent_news")
+        self.assertEqual(result["news"], [])
+        self.assertEqual(result["errors"], {})
+
+    def test_valid_json_feed_items_survive_malformed_neighbor_items(self):
+        valid_item = {
+            "title": "OpenAI unveils a new AI model",
+            "url": "https://news.test/openai-model",
+            "date_published": NOW.isoformat(),
+        }
+        invalid_items = [
+            {**valid_item, "title": []},
+            {**valid_item, "url": None},
+            {**valid_item, "date_published": {"year": 2027}},
+            "not-an-item-object",
+        ]
+
+        result = self.fetch_json_feed([*invalid_items, valid_item])
+
+        self.assertEqual(result["errors"], {})
+        self.assertEqual(
+            [item["title"] for item in result["news"]],
+            ["OpenAI unveils a new AI model"],
+        )
+
+    def test_empty_source_list_writes_an_empty_success_document(self):
+        result = self.fetch({}, {})
+
+        self.assertEqual(
+            result, {"status": "no_recent_news", "news": [], "errors": {}}
+        )
+        self.assertEqual(
+            json.loads(self.output_path.read_text(encoding="utf-8")),
+            result,
+        )
+
+    def test_fetches_sources_with_at_most_six_workers(self):
+        sources = {
+            f"Feed {index}": f"https://feed{index}.test/rss"
+            for index in range(10)
+        }
+        active_requests = 0
+        peak_requests = 0
+        lock = threading.Lock()
+
+        def open_url(request, timeout):
+            nonlocal active_requests, peak_requests
+            with lock:
+                active_requests += 1
+                peak_requests = max(peak_requests, active_requests)
+            time.sleep(0.02)
+            with lock:
+                active_requests -= 1
+            return FakeResponse(rss_feed([]))
+
+        with patch.object(
+            news_fetcher.urllib.request, "urlopen", side_effect=open_url
+        ):
+            result = news_fetcher.fetch_news(
+                sources=sources,
+                output_path=self.output_path,
+                now=NOW,
+            )
+
+        self.assertEqual(result["status"], "no_recent_news")
+        self.assertEqual(result["errors"], {})
+        self.assertGreater(peak_requests, 1)
+        self.assertLessEqual(peak_requests, 6)
 
 
 if __name__ == "__main__":

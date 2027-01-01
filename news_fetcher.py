@@ -1,3 +1,4 @@
+import concurrent.futures
 import http.client
 import html
 import json
@@ -28,9 +29,17 @@ SOURCES = {
     "ComfyUI": "https://blog.comfy.org/feed.xml",
     "GitHub Copilot": "https://github.blog/ai-and-ml/github-copilot/feed/",
     "GitHub Changelog": "https://github.blog/changelog/feed/",
+    "Google Research": "https://research.google/blog/rss/",
+    "Salesforce": "https://www.salesforce.com/news/feed/",
+    "Databricks": "https://www.databricks.com/feed",
+    "ElevenLabs": "https://elevenlabs.io/blog/rss.xml",
+    "Anthropic": "https://www.anthropic.com/api/feed/q4",
+    "Adobe Developer": "https://blog.developer.adobe.com/rss.xml",
+    "Qualcomm": "https://www.qualcomm.com/rss/releases/rss.xml",
 }
 
 MAX_AGE_HOURS = 72
+MAX_FETCH_WORKERS = 6
 CONFIG_PATH = Path(__file__).with_name("config.json")
 
 CORE_TOPICS = (
@@ -222,6 +231,117 @@ def _item_link(item):
     return None
 
 
+def _is_http_url(value):
+    if not isinstance(value, str) or not value.strip():
+        return False
+    try:
+        parsed = urllib.parse.urlsplit(value.strip())
+        return parsed.scheme.casefold() in {"http", "https"} and bool(parsed.hostname)
+    except ValueError:
+        return False
+
+
+def _json_feed_items(content):
+    document = json.loads(content)
+    if not isinstance(document, dict) or document.get("version") not in {
+        "https://jsonfeed.org/version/1",
+        "https://jsonfeed.org/version/1.1",
+    }:
+        raise ValueError("JSON response is not a supported JSON Feed document")
+    items = document.get("items")
+    if not isinstance(items, list):
+        raise ValueError("JSON Feed document must contain an items array")
+
+    normalized = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        title = item.get("title")
+        if not isinstance(title, str) or not title.strip():
+            continue
+        link = next(
+            (
+                value.strip()
+                for value in (item.get("url"), item.get("external_url"))
+                if _is_http_url(value)
+            ),
+            None,
+        )
+        if link is None:
+            continue
+        published = next(
+            (
+                value
+                for value in (item.get("date_published"), item.get("date_modified"))
+                if isinstance(value, str) and _published_date(value) is not None
+            ),
+            None,
+        )
+        if published is None:
+            continue
+        description = (
+            item.get("summary")
+            or item.get("content_text")
+            or item.get("content_html")
+            or ""
+        )
+        normalized.append(
+            {
+                "title": title.strip(),
+                "link": link,
+                "published": published,
+                "description": description if isinstance(description, str) else "",
+            }
+        )
+    return normalized
+
+
+def _parse_feed_items(content):
+    if content.lstrip().startswith(b"{"):
+        return _json_feed_items(content)
+
+    root = ET.fromstring(content)
+    items = _feed_items(root)
+    if items is None:
+        raise ET.ParseError("RSS channel or Atom feed element not found")
+
+    return [
+        {
+            "title": _element_text(item, "title"),
+            "link": _item_link(item),
+            "published": _element_text(
+                item, "pubDate", "published", "updated", "date", "created"
+            ),
+            "description": _element_text(
+                item, "description", "summary", "content", "encoded"
+            ) or "",
+        }
+        for item in items
+    ]
+
+
+def _fetch_source(source):
+    source_name, url = source
+    try:
+        request = urllib.request.Request(
+            url,
+            headers={"User-Agent": "AI-News-Engine/1.0"},
+        )
+        with urllib.request.urlopen(request, timeout=30) as response:
+            if response.status != 200:
+                raise ValueError(f"unexpected HTTP status {response.status}")
+            items = _parse_feed_items(response.read())
+        return source_name, items, None
+    except (
+        urllib.error.URLError,
+        http.client.HTTPException,
+        OSError,
+        ET.ParseError,
+        ValueError,
+    ) as error:
+        return source_name, None, f"{type(error).__name__}: {error}"
+
+
 def _normalized_text(value):
     value = html.unescape(value or "").casefold()
     value = re.sub(r"<[^>]*>", " ", value)
@@ -299,7 +419,7 @@ def _load_preferences():
 
 
 def fetch_news(sources=None, output_path="news.json", now=None):
-    """Fetch recent RSS items, save a status report, and return that report."""
+    """Fetch recent RSS, Atom, and JSON Feed items and save a status report."""
     sources = SOURCES if sources is None else sources
     news_limit, topics = _load_preferences()
     now = now or datetime.now(timezone.utc)
@@ -310,61 +430,51 @@ def fetch_news(sources=None, output_path="news.json", now=None):
 
     print("🔎 Шукаємо новини за останні 72 години...")
 
-    for source_name, url in sources.items():
+    source_list = list(sources.items())
+    if source_list:
+        with concurrent.futures.ThreadPoolExecutor(
+            max_workers=min(MAX_FETCH_WORKERS, len(source_list))
+        ) as executor:
+            fetched_sources = list(executor.map(_fetch_source, source_list))
+    else:
+        fetched_sources = []
+
+    for source_name, items, error in fetched_sources:
         print(f"\n📡 Джерело: {source_name}")
+        if error is not None:
+            errors[source_name] = error
+            print(f"❌ Помилка джерела {source_name}: {error}")
+            continue
 
-        try:
-            request = urllib.request.Request(
-                url,
-                headers={"User-Agent": "AI-News-Engine/1.0"},
+        for item in items:
+            title = item["title"]
+            link = item["link"]
+            published = item["published"]
+            if not title or not link or not published:
+                continue
+
+            published_date = _published_date(published)
+            if published_date is None or not cutoff <= published_date <= now:
+                continue
+
+            title = title.strip()
+            score = _news_score(
+                title, item["description"], published_date, now, topics
             )
-            with urllib.request.urlopen(request, timeout=30) as response:
-                xml_data = response.read()
-
-            root = ET.fromstring(xml_data)
-            items = _feed_items(root)
-            if items is None:
-                raise ET.ParseError("RSS channel element not found")
-
-            for item in items:
-                title = _element_text(item, "title")
-                link = _item_link(item)
-                published = _element_text(item, "pubDate", "published", "updated", "date")
-                if not title or not link or not published:
-                    continue
-
-                published_date = _published_date(published)
-                if published_date is None or not cutoff <= published_date <= now:
-                    continue
-
-                title = title.strip()
-                description = _element_text(
-                    item, "description", "summary", "content", "encoded"
-                ) or ""
-                score = _news_score(title, description, published_date, now, topics)
-                if score is None:
-                    continue
-                dated_news.append(
-                    (
-                        score,
-                        published_date,
-                        {
-                            "source": source_name,
-                            "title": title,
-                            "link": link.strip(),
-                            "published": published,
-                        },
-                    )
+            if score is None:
+                continue
+            dated_news.append(
+                (
+                    score,
+                    published_date,
+                    {
+                        "source": source_name,
+                        "title": title,
+                        "link": link.strip(),
+                        "published": published,
+                    },
                 )
-        except (
-            urllib.error.URLError,
-            http.client.HTTPException,
-            OSError,
-            ET.ParseError,
-            ValueError,
-        ) as error:
-            errors[source_name] = f"{type(error).__name__}: {error}"
-            print(f"❌ Помилка джерела {source_name}: {errors[source_name]}")
+            )
 
     dated_news.sort(key=lambda entry: (entry[0], entry[1]), reverse=True)
     news = []
