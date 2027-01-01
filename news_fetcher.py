@@ -277,7 +277,7 @@ def _is_http_url(value):
         return False
 
 
-def _json_feed_items(content):
+def _json_feed_items(content, include_invalid=False):
     document = json.loads(content)
     if not isinstance(document, dict) or document.get("version") not in {
         "https://jsonfeed.org/version/1",
@@ -290,6 +290,42 @@ def _json_feed_items(content):
 
     normalized = []
     for item in items:
+        if include_invalid:
+            if not isinstance(item, dict):
+                normalized.append(
+                    {"title": None, "link": None, "published": None, "description": ""}
+                )
+                continue
+            title = item.get("title")
+            links = (item.get("url"), item.get("external_url"))
+            link = next(
+                (value.strip() for value in links if _is_http_url(value)),
+                next((value for value in links if value), None),
+            )
+            dates = (item.get("date_published"), item.get("date_modified"))
+            published = next(
+                (
+                    value
+                    for value in dates
+                    if isinstance(value, str) and _published_date(value) is not None
+                ),
+                next((value for value in dates if value), None),
+            )
+            description = (
+                item.get("summary")
+                or item.get("content_text")
+                or item.get("content_html")
+                or ""
+            )
+            normalized.append(
+                {
+                    "title": title,
+                    "link": link,
+                    "published": published,
+                    "description": description if isinstance(description, str) else "",
+                }
+            )
+            continue
         if not isinstance(item, dict):
             continue
         title = item.get("title")
@@ -332,9 +368,9 @@ def _json_feed_items(content):
     return normalized
 
 
-def _parse_feed_items(content):
+def _parse_feed_items(content, include_invalid_json=False):
     if content.lstrip().startswith(b"{"):
-        return _json_feed_items(content)
+        return _json_feed_items(content, include_invalid=include_invalid_json)
 
     root = ET.fromstring(content)
     items = _feed_items(root)
@@ -354,6 +390,48 @@ def _parse_feed_items(content):
         }
         for item in items
     ]
+
+
+def _fetch_source_diagnostic(source):
+    source_name, url = source
+    if source_name in HTML_SOURCES:
+        try:
+            items, error = html_news_sources.fetch_html_source(
+                source_name, url, include_invalid=True
+            )
+            return source_name, items, error, "HTML"
+        except (
+            urllib.error.URLError,
+            http.client.HTTPException,
+            OSError,
+            ValueError,
+        ) as error:
+            return source_name, None, f"{type(error).__name__}: {error}", "HTML"
+    try:
+        request = urllib.request.Request(
+            url,
+            headers={"User-Agent": "AI-News-Engine/1.0"},
+        )
+        with urllib.request.urlopen(request, timeout=30) as response:
+            if response.status != 200:
+                raise ValueError(f"unexpected HTTP status {response.status}")
+            content = response.read()
+        if content.lstrip().startswith(b"{"):
+            feed_format = "JSON Feed"
+        else:
+            root = ET.fromstring(content)
+            root_name = root.tag.rsplit("}", 1)[-1].casefold()
+            feed_format = "Atom" if root_name == "feed" else "RSS"
+        items = _parse_feed_items(content, include_invalid_json=True)
+        return source_name, items, None, feed_format
+    except (
+        urllib.error.URLError,
+        http.client.HTTPException,
+        OSError,
+        ET.ParseError,
+        ValueError,
+    ) as error:
+        return source_name, None, f"{type(error).__name__}: {error}", "unknown"
 
 
 def _fetch_source(source):

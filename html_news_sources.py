@@ -137,7 +137,7 @@ def _schema_url(value):
     return None
 
 
-def extract_html_items(body, page_url):
+def extract_html_items(body, page_url, include_invalid=False):
     parser = MetadataParser()
     parser.feed(body.decode("utf-8", errors="replace"))
     page_title = " ".join(" ".join(parser.title).split())
@@ -155,20 +155,33 @@ def extract_html_items(body, page_url):
             if not _schema_types(obj).intersection(ARTICLE_TYPES):
                 continue
             title = obj.get("headline") or obj.get("name")
-            if not isinstance(title, str) or not title.strip():
-                continue
             published = (
                 obj.get("datePublished")
                 or obj.get("dateCreated")
                 or obj.get("dateModified")
             )
-            if not isinstance(published, str) or not published.strip():
-                continue
             url_value = _schema_url(obj.get("url")) or _schema_url(
                 obj.get("mainEntityOfPage")
             )
             link = _safe_url(url_value or canonical, page_url)
-            if not link or link in seen_urls:
+            if (
+                not isinstance(title, str) or not title.strip()
+                or not isinstance(published, str) or not published.strip()
+                or not link
+            ):
+                if include_invalid:
+                    description = obj.get("description")
+                    if not isinstance(description, str):
+                        description = parser.meta.get("og:description") or ""
+                    items.append({
+                        "title": title,
+                        "link": link or url_value,
+                        "published": published,
+                        "description": description,
+                        "_diagnostic_invalid_url": bool(url_value and not link),
+                    })
+                continue
+            if link in seen_urls:
                 continue
             description = obj.get("description")
             if not isinstance(description, str):
@@ -266,7 +279,7 @@ def _news_link_score(url, label=""):
 
 
 def fetch_html_source(source_name, site_url, timeout=TIMEOUT_SECONDS,
-                      max_bytes=MAX_RESPONSE_BYTES):
+                      max_bytes=MAX_RESPONSE_BYTES, include_invalid=False):
     del source_name
     try:
         robots_url = urllib.parse.urljoin(site_url, "/robots.txt")
@@ -298,7 +311,9 @@ def fetch_html_source(source_name, site_url, timeout=TIMEOUT_SECONDS,
         if _safe_url(homepage_url, site_url) is None:
             raise ValueError("official homepage redirected outside approved domain")
 
-        _, links, _ = extract_html_items(homepage["body"], homepage_url)
+        _, links, _ = extract_html_items(
+            homepage["body"], homepage_url, include_invalid=include_invalid
+        )
         targets = []
         for href, label in links:
             absolute = _safe_url(href, homepage_url)
@@ -339,12 +354,16 @@ def fetch_html_source(source_name, site_url, timeout=TIMEOUT_SECONDS,
                 if _safe_url(final_url, homepage_url) is None:
                     continue
                 article_items, _, _ = extract_html_items(
-                    response["body"], final_url
+                    response["body"], final_url, include_invalid=include_invalid
                 )
                 for item in article_items:
-                    if item["link"] not in seen:
+                    item_link = item["link"]
+                    if item_link is None and include_invalid:
                         items.append(item)
-                        seen.add(item["link"])
+                    elif include_invalid or item_link not in seen:
+                        items.append(item)
+                        if item_link:
+                            seen.add(item_link)
             except (
                 urllib.error.URLError,
                 urllib.error.HTTPError,
