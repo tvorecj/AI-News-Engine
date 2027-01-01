@@ -82,6 +82,7 @@ class PageMetadataParser(HTMLParser):
                 attributes.get("property")
                 or attributes.get("name")
                 or attributes.get("itemprop")
+                or ""
             ).casefold()
             value = attributes.get("content", "").strip()
             if key and value:
@@ -352,7 +353,13 @@ def inspect_candidate(name, site_url, timeout, max_bytes):
         result["requests_made"] += 1
         result["site_http_status"] = site["http_status"]
         result["final_url"] = site["final_url"]
-        if not site["content_type"].casefold().startswith(("text/html", "application/xhtml+xml")):
+        content_type = site.get("content_type")
+        if content_type and (
+            not isinstance(content_type, str)
+            or not content_type.casefold().startswith(
+                ("text/html", "application/xhtml+xml")
+            )
+        ):
             result.update(status="non_html_site", limitations=["Homepage is not HTML"])
             return result
 
@@ -407,8 +414,12 @@ def inspect_candidate(name, site_url, timeout, max_bytes):
             result["requests_made"] += 1
             try:
                 page = fetch_url(page_url, timeout, max_bytes)
-                if not page["content_type"].casefold().startswith(
-                    ("text/html", "application/xhtml+xml")
+                content_type = page.get("content_type")
+                if content_type and (
+                    not isinstance(content_type, str)
+                    or not content_type.casefold().startswith(
+                        ("text/html", "application/xhtml+xml")
+                    )
                 ):
                     continue
                 articles, _, page_language, _ = extract_articles(

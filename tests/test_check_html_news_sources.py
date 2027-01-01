@@ -24,7 +24,9 @@ class FakeResponse:
     def __init__(self, body, url, content_type="text/html; charset=utf-8"):
         self.body = body
         self.url = url
-        self.headers = FakeHeaders({"Content-Type": content_type})
+        self.headers = FakeHeaders(
+            {} if content_type is None else {"Content-Type": content_type}
+        )
 
     def __enter__(self):
         return self
@@ -120,6 +122,62 @@ class HTMLExtractionTests(unittest.TestCase):
         )
 
         self.assertEqual(articles, [])
+
+    def test_missing_page_language_is_unknown(self):
+        articles, _, language, _ = checker.extract_articles(
+            html_page("<html><head><title>Company</title></head></html>"),
+            "https://example.test/",
+        )
+
+        self.assertEqual(articles, [])
+        self.assertIsNone(language)
+
+    def test_html_without_optional_attributes_does_not_raise(self):
+        body = html_page(
+            """<html><head><meta><meta content="orphaned value">
+            <link><script type="application/ld+json">{bad json}</script></head>
+            <body><a>Unlinked text</a></body></html>"""
+        )
+
+        articles, links, language, _ = checker.extract_articles(
+            body, "https://example.test/"
+        )
+
+        self.assertEqual(articles, [])
+        self.assertEqual(links, [])
+        self.assertIsNone(language)
+
+    def test_malformed_metadata_is_ignored(self):
+        body = html_page(
+            """<html><head>
+            <meta property="og:type">
+            <script type="application/ld+json">
+            {"@type":"NewsArticle","headline":null,"datePublished":[],
+             "url":{},"description":42}
+            </script></head></html>"""
+        )
+
+        articles, _, _, _ = checker.extract_articles(body, "https://example.test/")
+
+        self.assertEqual(articles, [])
+
+    def test_mixed_valid_and_invalid_metadata_keeps_valid_article(self):
+        body = html_page(
+            """<html><head><script type="application/ld+json">
+            {"@graph":[
+              {"@type":"NewsArticle","headline":null,"datePublished":"2027-01-01"},
+              {"@type":"NewsArticle","headline":"Valid story",
+               "datePublished":"2027-01-01","description":null,
+               "url":"https://example.test/news/valid"}
+            ]}
+            </script></head></html>"""
+        )
+
+        articles, _, _, _ = checker.extract_articles(body, "https://example.test/")
+
+        self.assertEqual(len(articles), 1)
+        self.assertEqual(articles[0]["title"], "Valid story")
+        self.assertEqual(articles[0]["description"], "")
 
     def test_rejects_external_article_canonical_url(self):
         body = html_page(
@@ -248,6 +306,57 @@ class CandidateInspectionTests(unittest.TestCase):
         self.assertEqual(result["site_http_status"], 200)
         self.assertEqual(result["status"], "no_news_pages_discovered")
         self.assertEqual(result["articles"], [])
+
+    def test_missing_content_type_does_not_raise_and_parses_html_pages(self):
+        article_body = html_page(
+            """<html><script type="application/ld+json">
+            {"@type":"NewsArticle","headline":"Valid story",
+             "datePublished":"2027-01-01",
+             "url":"https://example.test/news/story"}
+            </script></html>"""
+        )
+        responses = {
+            "https://example.test/robots.txt": FakeResponse(
+                b"User-agent: *\nAllow: /\n",
+                "https://example.test/robots.txt",
+                "text/plain",
+            ),
+            "https://example.test/": FakeResponse(
+                html_page('<html><meta><a href="/news/story">News</a></html>'),
+                "https://example.test/",
+                None,
+            ),
+            "https://example.test/sitemap.xml": FakeResponse(
+                b"<urlset/>",
+                "https://example.test/sitemap.xml",
+                "application/xml",
+            ),
+            "https://example.test/news/story": FakeResponse(
+                article_body,
+                "https://example.test/news/story",
+                None,
+            ),
+        }
+
+        def fake_fetch(url, *_):
+            response = responses[url]
+            return {
+                "http_status": response.status,
+                "final_url": response.geturl(),
+                "content_type": response.headers.get("Content-Type"),
+                "body": response.body,
+            }
+
+        with patch.object(checker, "fetch_url", side_effect=fake_fetch):
+            result = checker.inspect_candidate(
+                "Company",
+                "https://example.test/",
+                timeout=2,
+                max_bytes=100_000,
+            )
+
+        self.assertEqual(result["status"], "articles_found")
+        self.assertEqual(result["articles"][0]["title"], "Valid story")
 
     def test_dns_error_is_reported_as_temporary_not_blocking(self):
         error = urllib.error.URLError(
