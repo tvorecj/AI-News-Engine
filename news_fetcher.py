@@ -2,6 +2,7 @@ import concurrent.futures
 import http.client
 import html
 import json
+import news_archive
 import re
 import sys
 import urllib.error
@@ -554,7 +555,7 @@ def _load_preferences():
     return limit, topics
 
 
-def fetch_news(sources=None, output_path="news.json", now=None):
+def fetch_news(sources=None, output_path="news.json", now=None, archive_path="news_archive.json"):
     """Fetch recent RSS, Atom, and JSON Feed items and save a status report."""
     sources = SOURCES if sources is None else sources
     news_limit, topics = _load_preferences()
@@ -563,6 +564,7 @@ def fetch_news(sources=None, output_path="news.json", now=None):
     cutoff = now - timedelta(hours=MAX_AGE_HOURS)
     dated_news = []
     errors = {}
+    archive_records = []
 
     print("🔎 Шукаємо новини за останні 72 години...")
 
@@ -588,15 +590,25 @@ def fetch_news(sources=None, output_path="news.json", now=None):
             published = item["published"]
             if not title or not link or not published:
                 continue
-
             published_date = _published_date(published)
-            if published_date is None or not cutoff <= published_date <= now:
+            if published_date is None:
                 continue
-
             title = title.strip()
             score = _news_score(
                 title, item["description"], published_date, now, topics
             )
+            archive_records.append(
+                {
+                    "source": source_name,
+                    "title": title,
+                    "link": link.strip(),
+                    "published": published,
+                    "importance_score": score,
+                    "status": "archived",
+                }
+            )
+            if not cutoff <= published_date <= now:
+                continue
             if score is None:
                 continue
             dated_news.append(
@@ -626,6 +638,40 @@ def fetch_news(sources=None, output_path="news.json", now=None):
         news.append(item)
         if len(news) == news_limit:
             break
+
+    archive_enabled = (
+        archive_path is not None
+        and (
+            str(output_path) == "news.json"
+            or archive_path != "news_archive.json"
+        )
+    )
+    if archive_enabled:
+        selected_keys = set()
+        for item in news:
+            link_key = news_archive.canonical_link(item["link"])
+            title_key = news_archive.title_key(item["title"])
+            if link_key and title_key:
+                selected_keys.add((link_key, title_key))
+        for record in archive_records:
+            keys = (
+                news_archive.canonical_link(record["link"]),
+                news_archive.title_key(record["title"]),
+            )
+            if keys in selected_keys:
+                record["status"] = "daily_selected"
+        try:
+            news_archive.merge_archive(
+                archive_records,
+                archive_path=(
+                    archive_path
+                    if archive_path != "news_archive.json"
+                    else "news_archive.json"
+                ),
+                now=now,
+            )
+        except news_archive.ArchiveCorruptionError as error:
+            print(f"\n⚠️ Архів новин пошкоджено або недоступний: {error}")
 
     if errors and len(errors) == len(sources):
         status = "all_sources_unavailable"
