@@ -87,6 +87,15 @@ class DefaultSourcesTests(unittest.TestCase):
                 "Anthropic": "https://www.anthropic.com/api/feed/q4",
                 "Adobe Developer": "https://blog.developer.adobe.com/rss.xml",
                 "Qualcomm": "https://www.qualcomm.com/rss/releases/rss.xml",
+                "Alibaba Qwen": "https://qwen.ai/research/rss",
+            },
+        )
+        self.assertEqual(
+            news_fetcher.HTML_SOURCES,
+            {
+                "DeepSeek": "https://www.deepseek.com/",
+                "MiniMax": "https://www.minimax.io/",
+                "SenseTime": "https://www.sensetime.com/en",
             },
         )
 
@@ -369,6 +378,96 @@ class FetchNewsTests(unittest.TestCase):
         self.assertEqual(
             [item["title"] for item in result["news"]],
             ["OpenAI unveils a new AI model"],
+        )
+
+    def test_qwen_rss_feed_is_supported(self):
+        source = "https://qwen.ai/research/rss"
+        result = self.fetch(
+            {"Alibaba Qwen": source},
+            {
+                source: FakeResponse(
+                    rss_feed(
+                        [
+                            (
+                                "发布新大型语言模型",
+                                "https://qwen.ai/research/new-model",
+                                rfc_date(NOW),
+                                "人工智能新模型现已发布。",
+                            )
+                        ]
+                    )
+                )
+            },
+        )
+
+        self.assertEqual(result["status"], "success")
+        self.assertEqual(result["errors"], {})
+        self.assertEqual(
+            [item["title"] for item in result["news"]],
+            ["发布新大型语言模型"],
+        )
+
+    def test_html_sources_are_integrated_through_one_normalized_fetch_path(self):
+        def html_fetch(source_name, site_url):
+            return [
+                {
+                    "title": f"{source_name} 发布新机器人模型",
+                    "link": f"{site_url.rstrip('/')}/news/{source_name.lower()}",
+                    "published": NOW.isoformat(),
+                    "description": "人工智能机器人突破。",
+                }
+            ], None
+
+        sources = dict(news_fetcher.HTML_SOURCES)
+        with patch.object(
+            news_fetcher.html_news_sources,
+            "fetch_html_source",
+            side_effect=html_fetch,
+        ):
+            result = news_fetcher.fetch_news(
+                sources=sources,
+                output_path=self.output_path,
+                now=NOW,
+            )
+
+        self.assertEqual(result["status"], "success")
+        self.assertEqual(result["errors"], {})
+        self.assertLessEqual(len(result["news"]), 3)
+        self.assertEqual(
+            {item["source"] for item in result["news"]},
+            {"DeepSeek", "MiniMax", "SenseTime"},
+        )
+
+    def test_partial_html_source_failure_does_not_stop_other_sources(self):
+        def html_fetch(source_name, site_url):
+            if source_name == "DeepSeek":
+                return None, "OSError: temporary failure"
+            return [
+                {
+                    "title": f"{source_name} 发布新模型",
+                    "link": f"{site_url.rstrip('/')}/news/model",
+                    "published": NOW.isoformat(),
+                    "description": "人工智能新模型。",
+                }
+            ], None
+
+        sources = dict(news_fetcher.HTML_SOURCES)
+        with patch.object(
+            news_fetcher.html_news_sources,
+            "fetch_html_source",
+            side_effect=html_fetch,
+        ):
+            result = news_fetcher.fetch_news(
+                sources=sources,
+                output_path=self.output_path,
+                now=NOW,
+            )
+
+        self.assertEqual(result["status"], "partial_success")
+        self.assertIn("DeepSeek", result["errors"])
+        self.assertEqual(
+            {item["source"] for item in result["news"]},
+            {"MiniMax", "SenseTime"},
         )
 
     def test_json_feed_is_supported_and_emits_the_standard_news_shape(self):

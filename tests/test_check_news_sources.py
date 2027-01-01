@@ -67,7 +67,7 @@ class FeedParsingTests(unittest.TestCase):
         overlap = set(checker.news_fetcher.SOURCES).intersection(
             checker.CHINESE_CANDIDATES
         )
-        self.assertEqual(overlap, set())
+        self.assertEqual(overlap, {"Alibaba Qwen"})
 
     def test_parses_rss_feed_and_complete_fields(self):
         parsed = checker.parse_feed(rss_feed())
@@ -217,9 +217,9 @@ class ReportAndConcurrencyTests(unittest.TestCase):
         }):
             report = checker.build_report(timeout=2, max_bytes=100_000, workers=6)
 
-        self.assertEqual(report["existing_source_count"], 22)
+        self.assertEqual(report["existing_source_count"], 23)
         self.assertEqual(report["candidate_source_count"], 29)
-        self.assertEqual(report["source_count"], 51)
+        self.assertEqual(report["source_count"], 52)
         self.assertLessEqual(report["workers"], 6)
 
     def test_parallel_check_never_exceeds_six_workers(self):
@@ -255,7 +255,7 @@ class ReportAndConcurrencyTests(unittest.TestCase):
                 "build_report",
                 return_value={
                     "source_count": 0,
-                    "existing_source_count": 22,
+                    "existing_source_count": 23,
                     "candidate_source_count": 29,
                     "workers": 6,
                     "timeout_seconds": 15,
@@ -277,7 +277,7 @@ class ReportAndConcurrencyTests(unittest.TestCase):
             self.assertTrue(output.exists())
             self.assertFalse((output.parent / "news.json").exists())
             report = json.loads(output.read_text(encoding="utf-8"))
-            self.assertEqual(report["existing_source_count"], 22)
+            self.assertEqual(report["existing_source_count"], 23)
             self.assertEqual(report["candidate_source_count"], 29)
 
 

@@ -12,6 +12,8 @@ from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 
+import html_news_sources
+
 
 SOURCES = {
     "Microsoft": "https://blogs.microsoft.com/feed/",
@@ -36,6 +38,13 @@ SOURCES = {
     "Anthropic": "https://www.anthropic.com/api/feed/q4",
     "Adobe Developer": "https://blog.developer.adobe.com/rss.xml",
     "Qualcomm": "https://www.qualcomm.com/rss/releases/rss.xml",
+    "Alibaba Qwen": "https://qwen.ai/research/rss",
+}
+
+HTML_SOURCES = {
+    "DeepSeek": "https://www.deepseek.com/",
+    "MiniMax": "https://www.minimax.io/",
+    "SenseTime": "https://www.sensetime.com/en",
 }
 
 MAX_AGE_HOURS = 72
@@ -74,6 +83,19 @@ TECH_TOPICS = (
     "autonomous vehicle",
     "automation",
 )
+CHINESE_TOPICS = (
+    "人工智能",
+    "大语言模型",
+    "大型语言模型",
+    "机器学习",
+    "人工智慧",
+)
+CHINESE_TECH_TOPICS = (
+    "机器人",
+    "机器人技术",
+    "量子计算",
+    "自动化",
+)
 COMPANY_NAMES = ("openai", "microsoft", "google", "anthropic")
 STRONG_INNOVATION = (
     "breakthrough",
@@ -87,6 +109,12 @@ STRONG_INNOVATION = (
     "novel",
     "discovers",
     "discovery",
+)
+CHINESE_STRONG_INNOVATION = (
+    "突破",
+    "首个",
+    "首款",
+    "新模型",
 )
 DEVELOPMENT_CUES = (
     "launch",
@@ -104,6 +132,14 @@ DEVELOPMENT_CUES = (
     "first",
     "upgrade",
     "enable",
+)
+CHINESE_DEVELOPMENT_CUES = (
+    "发布",
+    "推出",
+    "发布新",
+    "发布了",
+    "发布首",
+    "推出新",
 )
 EXCLUSION_TOPICS = (
     "lawsuit",
@@ -323,6 +359,13 @@ def _parse_feed_items(content):
 def _fetch_source(source):
     source_name, url = source
     try:
+        if source_name in HTML_SOURCES:
+            items, error = html_news_sources.fetch_html_source(
+                source_name, url
+            )
+            if error is not None:
+                return source_name, None, error
+            return source_name, items, None
         request = urllib.request.Request(
             url,
             headers={"User-Agent": "AI-News-Engine/1.0"},
@@ -350,6 +393,9 @@ def _normalized_text(value):
 
 def _contains_phrase(text, phrase):
     normalized_phrase = " ".join(re.findall(r"\w+", phrase.casefold()))
+    if re.search(r"[^\x00-\x7f]", normalized_phrase):
+        compact_phrase = "".join(normalized_phrase.split())
+        return bool(compact_phrase and compact_phrase in text)
     return bool(normalized_phrase and re.search(
         rf"(?<!\w){re.escape(normalized_phrase)}(?!\w)", text
     ))
@@ -359,8 +405,14 @@ def _news_score(title, description, published_date, now, topics):
     """Return a transparent relevance/innovation score, or None for irrelevant items."""
     text = _normalized_text(f"{title} {description}")
     title_text = _normalized_text(title)
-    core_match = any(_contains_phrase(text, topic) for topic in CORE_TOPICS)
-    technical_match = any(_contains_phrase(text, topic) for topic in TECH_TOPICS)
+    core_match = any(
+        _contains_phrase(text, topic)
+        for topic in (*CORE_TOPICS, *CHINESE_TOPICS)
+    )
+    technical_match = any(
+        _contains_phrase(text, topic)
+        for topic in (*TECH_TOPICS, *CHINESE_TECH_TOPICS)
+    )
     company_match = any(_contains_phrase(text, name) for name in COMPANY_NAMES)
     provider_model = company_match and any(
         _contains_phrase(text, term) for term in ("model", "models")
@@ -381,8 +433,14 @@ def _news_score(title, description, published_date, now, topics):
     if breakthrough_match:
         relevance = max(relevance, 3)
 
-    strong_novelty = any(_contains_phrase(text, cue) for cue in STRONG_INNOVATION)
-    development = strong_novelty or any(cue in text for cue in DEVELOPMENT_CUES)
+    strong_novelty = any(
+        _contains_phrase(text, cue)
+        for cue in (*STRONG_INNOVATION, *CHINESE_STRONG_INNOVATION)
+    )
+    development = strong_novelty or any(
+        cue in text
+        for cue in (*DEVELOPMENT_CUES, *CHINESE_DEVELOPMENT_CUES)
+    )
     novelty = 4 if strong_novelty else 2 if development else 0
     significance = 3 if any(
         _contains_phrase(text, cue)
