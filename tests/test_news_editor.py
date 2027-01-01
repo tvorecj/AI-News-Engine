@@ -181,6 +181,104 @@ class NewsEditorTests(unittest.TestCase):
             )
         )
 
+    def test_accepts_https_official_domains_for_all_configured_sources(self):
+        source_domains = {
+            "Microsoft": "microsoft.com",
+            "OpenAI": "openai.com",
+            "Google AI": "blog.google",
+            "NVIDIA": "nvidia.com",
+            "Meta": "about.fb.com",
+            "Samsung": "samsung.com",
+            "Mistral AI": "mistral.ai",
+            "Amazon AWS": "aws.amazon.com",
+            "Apple": "apple.com",
+            "IBM": "ibm.com",
+            "Ollama": "ollama.com",
+            "Hugging Face": "huggingface.co",
+            "ComfyUI": "blog.comfy.org",
+            "GitHub Copilot": "github.blog",
+            "GitHub Changelog": "github.blog",
+            "Google Research": "research.google",
+            "Salesforce": "salesforce.com",
+            "Databricks": "databricks.com",
+            "ElevenLabs": "elevenlabs.io",
+            "Anthropic": "anthropic.com",
+            "Adobe Developer": "blog.developer.adobe.com",
+            "Qualcomm": "qualcomm.com",
+            "Alibaba Qwen": "qwen.ai",
+            "DeepSeek": "deepseek.com",
+            "MiniMax": "minimax.io",
+            "SenseTime": "sensetime.com",
+        }
+
+        for source, domain in source_domains.items():
+            with self.subTest(source=source):
+                self.assertTrue(
+                    is_official_primary_source(
+                        story(
+                            "AI for everyone",
+                            source=source,
+                            link=f"https://{domain}/story",
+                        )
+                    )
+                )
+                self.assertTrue(
+                    is_official_primary_source(
+                        story(
+                            "AI for everyone",
+                            source=source,
+                            link=f"https://news.{domain}/story",
+                        )
+                    )
+                )
+
+    def test_rejects_http_and_lookalike_hosts_for_configured_sources(self):
+        self.assertFalse(
+            is_official_primary_source(
+                story(
+                    "AI for everyone",
+                    source="DeepSeek",
+                    link="http://deepseek.com/story",
+                )
+            )
+        )
+        self.assertFalse(
+            is_official_primary_source(
+                story(
+                    "AI for everyone",
+                    source="Adobe Developer",
+                    link="https://blog.adobe.com/story",
+                )
+            )
+        )
+        self.assertFalse(
+            is_official_primary_source(
+                story(
+                    "AI for everyone",
+                    source="Amazon AWS",
+                    link="https://news.amazon.com/story",
+                )
+            )
+        )
+        self.assertFalse(
+            is_official_primary_source(
+                story(
+                    "AI for everyone",
+                    source="GitHub Copilot",
+                    link="https://github.com.attacker.test/story",
+                )
+            )
+        )
+        self.assertFalse(
+            is_official_primary_source(
+                story(
+                    "AI for everyone",
+                    source="Google AI",
+                    link="https://research.google/story",
+                )
+            )
+        )
+
     def test_keeps_news_json_envelope_and_limits_selection_to_three(self):
         candidates = [
             story(
