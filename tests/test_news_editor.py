@@ -279,6 +279,39 @@ class NewsEditorTests(unittest.TestCase):
             )
         )
 
+    def test_accepts_both_official_github_blog_domains(self):
+        for source in ("GitHub Copilot", "GitHub Changelog"):
+            for domain in ("github.blog", "blog.github.com"):
+                with self.subTest(source=source, domain=domain):
+                    self.assertTrue(
+                        is_official_primary_source(
+                            story(
+                                "GitHub Blog publishes a new AI story",
+                                source=source,
+                                link=f"https://{domain}/story",
+                            )
+                        )
+                    )
+
+    def test_rejects_unlisted_github_domains_for_copilot_and_changelog(self):
+        untrusted_hosts = (
+            "github.com",
+            "github.com.attacker.test",
+            "blog.github.com.attacker.test",
+        )
+        for source in ("GitHub Copilot", "GitHub Changelog"):
+            for host in untrusted_hosts:
+                with self.subTest(source=source, host=host):
+                    self.assertFalse(
+                        is_official_primary_source(
+                            story(
+                                "GitHub Blog publishes a new AI story",
+                                source=source,
+                                link=f"https://{host}/story",
+                            )
+                        )
+                    )
+
     def test_keeps_news_json_envelope_and_limits_selection_to_three(self):
         candidates = [
             story(
