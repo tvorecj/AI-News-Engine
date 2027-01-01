@@ -603,6 +603,7 @@ def fetch_news(sources=None, output_path="news.json", now=None, archive_path="ne
                     "title": title,
                     "link": link.strip(),
                     "published": published,
+                    "description": item.get("description", ""),
                     "importance_score": score,
                     "status": "archived",
                 }

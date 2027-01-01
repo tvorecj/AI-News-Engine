@@ -211,6 +211,11 @@ def merge_archive(records, archive_path="news_archive.json", now=None):
             "title": title.strip(),
             "link": link.strip(),
             "published": published,
+            "description": (
+                record.get("description")
+                if isinstance(record.get("description"), str)
+                else ""
+            ),
             "importance_score": score,
             "status": "archived",
             "archived_at": _utc_text(now),

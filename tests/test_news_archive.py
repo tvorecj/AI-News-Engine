@@ -52,13 +52,68 @@ class NewsArchiveTests(unittest.TestCase):
             {"A new AI model", "Old model release"},
         )
         self.assertTrue(self.archive_path.exists())
-        self.assertFalse(
-            any("description" in item for item in document["news"])
+        self.assertEqual(
+            {item["description"] for item in document["news"]},
+            {""},
+        )
+
+    def test_saves_description_and_defaults_missing_description_to_empty(self):
+        described = record(
+            "Described AI model",
+            "https://news.example/described",
+            description="A concise article summary.",
+        )
+        undescribed = record(
+            "Undescribed AI model",
+            "https://news.example/undescribed",
+        )
+
+        document = news_archive.merge_archive(
+            [described, undescribed],
+            archive_path=self.archive_path,
+            now=NOW,
+        )
+
+        descriptions = {
+            item["title"]: item["description"] for item in document["news"]
+        }
+        self.assertEqual(descriptions["Described AI model"], "A concise article summary.")
+        self.assertEqual(descriptions["Undescribed AI model"], "")
+
+    def test_preserves_legacy_records_without_description(self):
+        legacy_record = record()
+        legacy_record["archived_at"] = NOW.isoformat()
+        legacy_document = {
+            "version": news_archive.ARCHIVE_VERSION,
+            "updated_at": NOW.isoformat(),
+            "news": [legacy_record],
+        }
+        self.archive_path.write_text(
+            json.dumps(legacy_document),
+            encoding="utf-8",
+        )
+
+        document = news_archive.merge_archive(
+            [
+                record(
+                    "New AI model",
+                    "https://news.example/new",
+                    description="New article summary.",
+                )
+            ],
+            archive_path=self.archive_path,
+            now=NOW + timedelta(minutes=1),
+        )
+
+        self.assertNotIn("description", document["news"][0])
+        self.assertEqual(
+            document["news"][1]["description"],
+            "New article summary.",
         )
 
     def test_repeat_run_does_not_duplicate_or_overwrite_selected_status(self):
         news_archive.merge_archive(
-            [record()],
+            [record(description="Original summary.")],
             archive_path=self.archive_path,
             now=NOW,
         )
@@ -67,6 +122,7 @@ class NewsArchiveTests(unittest.TestCase):
                 record(
                     link="https://news.example/story?utm_source=feed",
                     status="daily_selected",
+                    description="Updated summary.",
                 )
             ],
             archive_path=self.archive_path,
@@ -75,6 +131,7 @@ class NewsArchiveTests(unittest.TestCase):
 
         self.assertEqual(len(document["news"]), 1)
         self.assertEqual(document["news"][0]["status"], "daily_selected")
+        self.assertEqual(document["news"][0]["description"], "Original summary.")
 
     def test_deduplicates_by_normalized_title_and_canonical_url(self):
         document = news_archive.merge_archive(
@@ -144,7 +201,7 @@ class NewsArchiveTests(unittest.TestCase):
 
     def test_backup_is_created_before_atomic_update(self):
         news_archive.merge_archive(
-            [record()],
+            [record(description="Original summary.")],
             archive_path=self.archive_path,
             now=NOW,
         )
@@ -160,6 +217,10 @@ class NewsArchiveTests(unittest.TestCase):
             backup_path.read_text(encoding="utf-8")
         )
         self.assertEqual(len(backup_document["news"]), 1)
+        self.assertEqual(
+            backup_document["news"][0]["description"],
+            "Original summary.",
+        )
 
     def test_invalid_records_do_not_enter_archive(self):
         invalid = [
@@ -223,6 +284,7 @@ class NewsArchiveTests(unittest.TestCase):
         self.assertEqual(result["status"], "partial_success")
         self.assertEqual(len(document["news"]), 1)
         self.assertEqual(document["news"][0]["source"], "Working")
+        self.assertEqual(document["news"][0]["description"], "A new AI model.")
 
     def test_archive_does_not_change_news_json_format(self):
         news_output = Path(self.temp.name) / "news.json"
